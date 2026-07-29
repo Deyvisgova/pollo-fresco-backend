@@ -12,6 +12,18 @@ use Illuminate\Support\Facades\Validator;
 
 class OtrosProductosController extends Controller
 {
+    public function stockDisponible()
+    {
+        return response()->json(
+            DB::table('compras_lote_detalle as cld')
+                ->join('compras_lote as cl', 'cl.compra_lote_id', '=', 'cld.compra_lote_id')
+                ->where('cl.estado', 'ABIERTO')
+                ->select('cld.producto_id', DB::raw('SUM(cld.cantidad) as cantidad'))
+                ->groupBy('cld.producto_id')
+                ->get()
+        );
+    }
+
     private const PRESENTACIONES_HUEVO = [
         'UNIDAD' => 1,
         'MEDIO_CASILLERO' => 15,
@@ -420,7 +432,7 @@ class OtrosProductosController extends Controller
         ]);
     }
 
-    public function lotesDestroy(Request $request, int $compraLoteId)
+    public function lotesInhabilitar(Request $request, int $compraLoteId)
     {
         $lote = DB::table('compras_lote')->where('compra_lote_id', $compraLoteId)->first();
         if (!$lote) {
@@ -431,23 +443,23 @@ class OtrosProductosController extends Controller
             return response()->json(['message' => 'El lote está cerrado y no se puede eliminar'], 409);
         }
 
-        DB::beginTransaction();
-        try {
-            DB::table('compras_lote_detalle')
-                ->where('compra_lote_id', $compraLoteId)
-                ->delete();
+        DB::table('compras_lote')
+            ->where('compra_lote_id', $compraLoteId)
+            ->update(['estado' => 'CERRADO']);
 
-            DB::table('compras_lote')
-                ->where('compra_lote_id', $compraLoteId)
-                ->delete();
+        return response()->json([
+            'message' => 'Lote inhabilitado',
+            'compra_lote_id' => $compraLoteId,
+            'estado' => 'CERRADO',
+        ]);
+    }
 
-            DB::commit();
-        } catch (\Throwable $e) {
-            DB::rollBack();
-            return response()->json(['message' => 'No se pudo eliminar el lote'], 500);
-        }
-
-        return response()->json(['message' => 'Lote eliminado']);
+    /**
+     * Compatibilidad con clientes antiguos: nunca elimina físicamente el lote.
+     */
+    public function lotesDestroy(Request $request, int $compraLoteId)
+    {
+        return $this->lotesInhabilitar($request, $compraLoteId);
     }
 
     public function ventasDiariasEstado(Request $request)
@@ -466,6 +478,7 @@ class OtrosProductosController extends Controller
         if (!$usuario) {
             return response()->json(['message' => 'No autenticado'], 401);
         }
+        $esAdministrador = $usuario->role === 'admin';
 
         $fecha = $request->query('fecha');
         $tienePedidoId = Schema::hasColumn('otros_productos_ventas_diarias', 'pedido_id');
@@ -498,8 +511,11 @@ class OtrosProductosController extends Controller
         $filasQuery = DB::table('otros_productos_ventas_diarias as opvd')
             ->join('productos as p', 'p.producto_id', '=', 'opvd.producto_id')
             ->select($columnasConOrigen)
-            ->where('opvd.usuario_id', $usuario->usuario_id)
             ->whereDate('opvd.fecha_hora', $fecha);
+
+        if (!$esAdministrador) {
+            $filasQuery->where('opvd.usuario_id', $usuario->usuario_id);
+        }
 
         if ($tienePedidoId && $tieneOrigen) {
             $filasQuery
@@ -518,7 +534,7 @@ class OtrosProductosController extends Controller
             ->orderBy('opvd.venta_op_diaria_id')
             ->get();
 
-        $cierresHistoricos = DB::table('otros_productos_ventas_diarias as opvd')
+        $cierresHistoricosQuery = DB::table('otros_productos_ventas_diarias as opvd')
             ->join('productos as p', 'p.producto_id', '=', 'opvd.producto_id')
             ->select([
                 'opvd.venta_op_diaria_id',
@@ -536,9 +552,14 @@ class OtrosProductosController extends Controller
                 'p.nombre as producto_nombre',
                 'p.grupo_venta',
             ])
-            ->where('opvd.usuario_id', $usuario->usuario_id)
             ->whereNotNull('opvd.cerrado_en')
-            ->whereNotNull('opvd.fecha_hora')
+            ->whereNotNull('opvd.fecha_hora');
+
+        if (!$esAdministrador) {
+            $cierresHistoricosQuery->where('opvd.usuario_id', $usuario->usuario_id);
+        }
+
+        $cierresHistoricos = $cierresHistoricosQuery
             ->orderByDesc('opvd.cerrado_en')
             ->orderByDesc('opvd.venta_op_diaria_id')
             ->get()
@@ -630,17 +651,22 @@ class OtrosProductosController extends Controller
         $fecha = $request->input('fecha');
         $filas = collect($request->input('filas', []));
         $esVendedor = in_array($usuario->role, ['vendor', 'cashier'], true);
+        $esAdministrador = $usuario->role === 'admin';
         if ($esVendedor && Carbon::parse($fecha)->toDateString() !== now('America/Lima')->toDateString()) {
             return response()->json(['message' => 'El vendedor solo puede registrar ventas del dia actual.'], 403);
         }
         $tienePedidoId = Schema::hasColumn('otros_productos_ventas_diarias', 'pedido_id');
         $tieneOrigen = Schema::hasColumn('otros_productos_ventas_diarias', 'origen');
 
-        $hayCierre = DB::table('otros_productos_ventas_diarias')
-            ->where('usuario_id', $usuario->usuario_id)
+        $consultaCierre = DB::table('otros_productos_ventas_diarias')
             ->whereDate('fecha_hora', $fecha)
-            ->whereNotNull('cerrado_en')
-            ->exists();
+            ->whereNotNull('cerrado_en');
+
+        if (!$esAdministrador) {
+            $consultaCierre->where('usuario_id', $usuario->usuario_id);
+        }
+
+        $hayCierre = $consultaCierre->exists();
 
         if ($hayCierre) {
             return response()->json(['message' => 'El día ya está cerrado. Reabre para editar.'], 409);
@@ -668,11 +694,15 @@ class OtrosProductosController extends Controller
 
         DB::beginTransaction();
         try {
-            DB::table('otros_productos_ventas_diarias')
-                ->where('usuario_id', $usuario->usuario_id)
+            $filasAbiertas = DB::table('otros_productos_ventas_diarias')
                 ->whereDate('fecha_hora', $fecha)
-                ->whereNull('cerrado_en')
-                ->delete();
+                ->whereNull('cerrado_en');
+
+            if (!$esAdministrador) {
+                $filasAbiertas->where('usuario_id', $usuario->usuario_id);
+            }
+
+            $filasAbiertas->delete();
 
             foreach ($filasNormalizadas as $fila) {
                 $fechaHoraFila = isset($fila['fecha_hora']) && !empty($fila['fecha_hora'])
@@ -741,20 +771,29 @@ class OtrosProductosController extends Controller
         }
 
         $fecha = $request->input('fecha');
+        $esAdministrador = $usuario->role === 'admin';
 
-        $filas = DB::table('otros_productos_ventas_diarias')
-            ->where('usuario_id', $usuario->usuario_id)
+        $filasQuery = DB::table('otros_productos_ventas_diarias')
             ->whereDate('fecha_hora', $fecha)
             ->whereNull('cerrado_en')
-            ->orderBy('venta_op_diaria_id')
-            ->get();
+            ->orderBy('venta_op_diaria_id');
+
+        if (!$esAdministrador) {
+            $filasQuery->where('usuario_id', $usuario->usuario_id);
+        }
+
+        $filas = $filasQuery->get();
 
         if ($filas->isEmpty()) {
-            $yaCerrado = DB::table('otros_productos_ventas_diarias')
-                ->where('usuario_id', $usuario->usuario_id)
+            $consultaCerrado = DB::table('otros_productos_ventas_diarias')
                 ->whereDate('fecha_hora', $fecha)
-                ->whereNotNull('cerrado_en')
-                ->exists();
+                ->whereNotNull('cerrado_en');
+
+            if (!$esAdministrador) {
+                $consultaCerrado->where('usuario_id', $usuario->usuario_id);
+            }
+
+            $yaCerrado = $consultaCerrado->exists();
 
             if ($yaCerrado) {
                 return response()->json(['message' => 'El día ya está cerrado. Debes reabrir el día para editar.'], 409);
@@ -834,12 +873,17 @@ class OtrosProductosController extends Controller
         }
 
         $fecha = $request->input('fecha');
+        $esAdministrador = $usuario->role === 'admin';
 
-        $filas = DB::table('otros_productos_ventas_diarias')
-            ->where('usuario_id', $usuario->usuario_id)
+        $filasQuery = DB::table('otros_productos_ventas_diarias')
             ->whereDate('fecha_hora', $fecha)
-            ->whereNotNull('cerrado_en')
-            ->get();
+            ->whereNotNull('cerrado_en');
+
+        if (!$esAdministrador) {
+            $filasQuery->where('usuario_id', $usuario->usuario_id);
+        }
+
+        $filas = $filasQuery->get();
 
         if ($filas->isEmpty()) {
             return response()->json(['message' => 'No hay cierre para reabrir en esta fecha'], 422);
@@ -849,13 +893,18 @@ class OtrosProductosController extends Controller
         try {
             $this->restaurarStockPorConsumos($filas);
 
-            DB::table('otros_productos_ventas_diarias')
-                ->where('usuario_id', $usuario->usuario_id)
+            $filasCerradas = DB::table('otros_productos_ventas_diarias')
                 ->whereDate('fecha_hora', $fecha)
-                ->update([
-                    'cerrado_en' => null,
-                    'compra_lote_detalle_id' => null,
-                ]);
+                ->whereNotNull('cerrado_en');
+
+            if (!$esAdministrador) {
+                $filasCerradas->where('usuario_id', $usuario->usuario_id);
+            }
+
+            $filasCerradas->update([
+                'cerrado_en' => null,
+                'compra_lote_detalle_id' => null,
+            ]);
 
             DB::commit();
         } catch (\Throwable $e) {

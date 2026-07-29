@@ -26,10 +26,15 @@ class PagoProveedorController extends Controller
     public function pdf(Request $request)
     {
         $pagos = $this->construirConsulta($request)->get();
+        $filtroFechaDesde = trim((string) $request->query('fecha_desde', ''));
+        $filtroFechaHasta = trim((string) $request->query('fecha_hasta', ''));
 
         $html = view('pdf.pagos-proveedor', [
             'pagos' => $pagos,
-            'fechaGeneracion' => now()->format('d/m/Y H:i:s'),
+            'fechaGeneracion' => now('America/Lima')->format('d/m/Y H:i:s'),
+            'filtroFechaDesde' => $filtroFechaDesde,
+            'filtroFechaHasta' => $filtroFechaHasta,
+            'totalGeneral' => (float) $pagos->sum('total'),
             'empresa' => $this->configuracionEmpresaService->obtener(),
             'logoEmpresa' => $this->configuracionEmpresaService->logoDataUri(),
         ])->render();
@@ -76,6 +81,12 @@ class PagoProveedorController extends Controller
                 ->unique()
                 ->values();
 
+            $fechasEntregas = $entregas
+                ->pluck('fecha_hora')
+                ->filter()
+                ->sort()
+                ->values();
+
             $dataPago = [
                 'usuario_id' => $validated['usuario_id'],
                 'total' => $total,
@@ -83,8 +94,8 @@ class PagoProveedorController extends Controller
                 'monto_efectivo' => $validated['monto_efectivo'],
                 'saldo' => $saldo,
                 'estado' => $estado,
-                'fecha_desde' => $validated['fecha_desde'] ?? null,
-                'fecha_hasta' => $validated['fecha_hasta'] ?? null,
+                'fecha_desde' => $validated['fecha_desde'] ?? $fechasEntregas->first()?->toDateString(),
+                'fecha_hasta' => $validated['fecha_hasta'] ?? $fechasEntregas->last()?->toDateString(),
                 'cantidad_entregas' => $entregas->count(),
             ];
 
@@ -109,8 +120,8 @@ class PagoProveedorController extends Controller
     private function construirConsulta(Request $request): Builder
     {
         $search = mb_strtolower(trim((string) $request->query('search', '')));
-        $proveedorId = (int) $request->query('proveedor_id', 0);
-        $fecha = trim((string) $request->query('fecha', ''));
+        $fechaDesde = trim((string) $request->query('fecha_desde', ''));
+        $fechaHasta = trim((string) $request->query('fecha_hasta', ''));
 
         $query = PagoProveedor::query()
             ->when(Schema::hasColumn('pagos_proveedor', 'proveedor_id'), function ($builder) {
@@ -123,16 +134,27 @@ class PagoProveedorController extends Controller
             $query->where(function ($subquery) use ($search) {
                 $subquery
                     ->whereRaw('LOWER(estado) LIKE ?', ["%{$search}%"])
-                    ->orWhereRaw('CAST(pago_id AS CHAR) LIKE ?', ["%{$search}%"]);
+                    ->orWhereRaw('CAST(pago_id AS CHAR) LIKE ?', ["%{$search}%"])
+                    ->when(Schema::hasColumn('pagos_proveedor', 'proveedor_pagado'), function ($builder) use ($search) {
+                        $builder->orWhereRaw('LOWER(proveedor_pagado) LIKE ?', ["%{$search}%"]);
+                    })
+                    ->when(Schema::hasColumn('pagos_proveedor', 'proveedor_id'), function ($builder) use ($search) {
+                        $builder->orWhereHas('proveedor', function ($proveedor) use ($search) {
+                            $proveedor
+                                ->whereRaw('LOWER(nombres) LIKE ?', ["%{$search}%"])
+                                ->orWhereRaw('LOWER(COALESCE(apellidos, \'\')) LIKE ?', ["%{$search}%"])
+                                ->orWhereRaw('LOWER(COALESCE(nombre_empresa, \'\')) LIKE ?', ["%{$search}%"]);
+                        });
+                    });
             });
         }
 
-        if ($proveedorId > 0 && Schema::hasColumn('pagos_proveedor', 'proveedor_id')) {
-            $query->where('proveedor_id', $proveedorId);
+        if ($fechaDesde !== '') {
+            $query->whereDate('creado_en', '>=', $fechaDesde);
         }
 
-        if ($fecha !== '') {
-            $query->whereDate('creado_en', $fecha);
+        if ($fechaHasta !== '') {
+            $query->whereDate('creado_en', '<=', $fechaHasta);
         }
 
         return $query;

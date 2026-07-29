@@ -44,12 +44,14 @@ class PedidoDeliveryController extends Controller
                 ->where('tipo_pedido', 'DELIVERY')
                 ->whereDate('fecha_hora_creacion', now('America/Lima')->toDateString());
 
-            $query->where(function ($subquery) use ($usuario) {
-                $subquery
-                    ->whereNull('delivery_usuario_id')
-                    ->orWhere('delivery_usuario_id', $usuario->id);
-            });
-        } elseif ($rolVista === 'vendedor') {
+            if ($this->usuarioEsDelivery($usuario)) {
+                $query->where(function ($subquery) use ($usuario) {
+                    $subquery
+                        ->whereNull('delivery_usuario_id')
+                        ->orWhere('delivery_usuario_id', $usuario->id);
+                });
+            }
+        } elseif ($rolVista === 'vendedor' && in_array($usuario?->role, ['vendor', 'cashier'], true)) {
             $query
                 ->where('vendedor_usuario_id', $usuario->id)
                 ->whereDate('fecha_hora_creacion', now('America/Lima')->toDateString());
@@ -300,6 +302,11 @@ class PedidoDeliveryController extends Controller
         $pedidosPendientes = Pedido::query()
             ->with(['cliente', 'detalles', 'pagos', 'delivery:usuario_id,nombres,apellidos', 'vendedor:usuario_id,nombres,apellidos'])
             ->where('estado_id', '<>', 3)
+            ->where(function ($query) {
+                $query
+                    ->where('tipo_pedido', 'MESA')
+                    ->orWhere('estado_id', 2);
+            })
             ->orderBy('fecha_hora_creacion')
             ->orderBy('pedido_id')
             ->get()
@@ -328,7 +335,7 @@ class PedidoDeliveryController extends Controller
         $pedidosPendientes = Pedido::query()
             ->with(['cliente', 'detalles', 'pagos', 'delivery:usuario_id,nombres,apellidos', 'vendedor:usuario_id,nombres,apellidos'])
             ->where('tipo_pedido', 'DELIVERY')
-            ->where('estado_id', '<>', 3)
+            ->where('estado_id', 2)
             ->whereDate('fecha_hora_creacion', '<', $hoy)
             ->orderBy('fecha_hora_creacion')
             ->orderBy('pedido_id')
@@ -370,6 +377,11 @@ class PedidoDeliveryController extends Controller
                 ->with(['pagos'])
                 ->where('cliente_id', $cliente->cliente_id)
                 ->where('estado_id', '<>', 3)
+                ->where(function ($query) {
+                    $query
+                        ->where('tipo_pedido', 'MESA')
+                        ->orWhere('estado_id', 2);
+                })
                 ->orderBy('fecha_hora_creacion')
                 ->orderBy('pedido_id')
                 ->lockForUpdate()
@@ -621,6 +633,11 @@ class PedidoDeliveryController extends Controller
             ->with(['cliente', 'detalles', 'pagos', 'delivery:usuario_id,nombres,apellidos', 'vendedor:usuario_id,nombres,apellidos'])
             ->where('cliente_id', $clienteId)
             ->where('estado_id', '<>', 3)
+            ->where(function ($query) {
+                $query
+                    ->where('tipo_pedido', 'MESA')
+                    ->orWhere('estado_id', 2);
+            })
             ->orderBy('fecha_hora_creacion')
             ->orderBy('pedido_id')
             ->get()
@@ -645,8 +662,8 @@ class PedidoDeliveryController extends Controller
                 return [
                     'pedido_pago_id' => $pago->pedido_pago_id,
                     'pedido_id' => $pago->pedido_id,
-                    'fecha_hora' => optional($pago->fecha_hora)->toDateTimeString(),
-                    'dia_nombre' => optional($pago->fecha_hora)->locale('es')->translatedFormat('l'),
+                    'fecha_hora' => $pago->fecha_hora?->copy()->setTimezone('America/Lima')->toIso8601String(),
+                    'dia_nombre' => $pago->fecha_hora?->copy()->setTimezone('America/Lima')->locale('es')->translatedFormat('l'),
                     'monto' => round((float) $pago->pago_parcial, 2),
                     'estado_pago' => $pago->estado_pago,
                     'tipo_pedido' => $pedido?->tipo_pedido,

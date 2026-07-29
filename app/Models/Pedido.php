@@ -39,6 +39,16 @@ class Pedido extends Model
         'total' => 'decimal:2',
     ];
 
+    /**
+     * Las fechas de pedidos se registran como hora local de Lima en columnas
+     * DATETIME sin zona. Se agrega el desplazamiento al serializarlas para
+     * evitar que el navegador reste cinco horas como si fueran UTC.
+     */
+    protected function serializeDate(\DateTimeInterface $date): string
+    {
+        return $date->format('Y-m-d\TH:i:s') . '-05:00';
+    }
+
     public function cliente(): BelongsTo
     {
         return $this->belongsTo(Cliente::class, 'cliente_id', 'cliente_id');

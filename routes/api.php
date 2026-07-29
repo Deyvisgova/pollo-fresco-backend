@@ -63,7 +63,12 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
         Route::get('clientes/{cliente}', [ClienteController::class, 'show']);
         Route::get('entregas-proveedor', [EntregaProveedorController::class, 'index']);
         Route::post('entregas-proveedor', [EntregaProveedorController::class, 'store']);
+        Route::get('entregas-proveedor-borradores', [EntregaProveedorController::class, 'borradores']);
+        Route::put('entregas-proveedor-borrador', [EntregaProveedorController::class, 'guardarBorrador']);
+        Route::delete('entregas-proveedor-borrador', [EntregaProveedorController::class, 'eliminarBorrador']);
+        Route::delete('entregas-proveedor-borradores/{usuarioId}/{borradorId}', [EntregaProveedorController::class, 'eliminarTarjetaBorrador']);
         Route::get('otros-productos/productos', [OtrosProductosController::class, 'productosIndex']);
+        Route::get('otros-productos/stock-disponible', [OtrosProductosController::class, 'stockDisponible']);
         Route::get('otros-productos/ventas-diarias', [OtrosProductosController::class, 'ventasDiariasEstado']);
         Route::put('otros-productos/ventas-diarias', [OtrosProductosController::class, 'ventasDiariasGuardar']);
         Route::get('ventas/preparar-desde-pedido/{pedido}', [VentaController::class, 'prepararDesdePedido']);
@@ -128,6 +133,7 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
         Route::get('otros-productos/lotes', [OtrosProductosController::class, 'lotesIndex']);
         Route::post('otros-productos/lotes', [OtrosProductosController::class, 'lotesStore']);
         Route::put('otros-productos/lotes/{compraLoteId}', [OtrosProductosController::class, 'lotesUpdate']);
+        Route::patch('otros-productos/lotes/{compraLoteId}/inhabilitar', [OtrosProductosController::class, 'lotesInhabilitar']);
         Route::delete('otros-productos/lotes/{compraLoteId}', [OtrosProductosController::class, 'lotesDestroy']);
         Route::post('otros-productos/ventas-diarias/cerrar', [OtrosProductosController::class, 'ventasDiariasCerrar']);
         Route::post('otros-productos/ventas-diarias/reabrir', [OtrosProductosController::class, 'ventasDiariasReabrir']);
