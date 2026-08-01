@@ -17,6 +17,10 @@
     th { background: #e5e7eb; }
     tfoot td { background: #eff6ff; font-weight: bold; }
     .total-etiqueta { text-align: right; }
+    .fila-detalle > td { padding: 8px; background: #f8fafc; }
+    .detalle-titulo { margin: 0 0 6px; color: #334155; font-size: 10px; font-weight: bold; }
+    .tabla-detalle th, .tabla-detalle td { padding: 4px 6px; font-size: 9px; }
+    .tabla-detalle th { background: #eff6ff; color: #334155; }
   </style>
 </head>
 <body>
@@ -31,7 +35,7 @@
       </td>
       <td>
         <div class="empresa">{{ $empresa->nombre_empresa ?? 'Empresa' }}</div>
-        <h2>Historial de pago de proveedores</h2>
+        <h2>{{ $tituloReporte }}</h2>
         <div class="meta">Generado: {{ $fechaGeneracion }}</div>
       </td>
     </tr>
@@ -70,6 +74,37 @@
           <td>{{ $pago->cantidad_entregas }}</td>
           <td>{{ \Carbon\Carbon::parse($fechaDesde)->format('d/m/Y') }} a {{ \Carbon\Carbon::parse($fechaHasta)->format('d/m/Y') }}</td>
         </tr>
+        @if(!empty($pago->detalle_entregas) && count($pago->detalle_entregas) > 0)
+          <tr class="fila-detalle">
+            <td colspan="8">
+              <div class="detalle-titulo">Detalle de entregas pendientes</div>
+              <table class="tabla-detalle">
+                <thead>
+                  <tr>
+                    <th>Fecha y hora</th>
+                    <th>Tipo</th>
+                    <th>Cantidad</th>
+                    <th>Peso total</th>
+                    <th>Merma</th>
+                    <th>Importe</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  @foreach($pago->detalle_entregas as $entrega)
+                    <tr>
+                      <td>{{ \Carbon\Carbon::parse($entrega->fecha_hora)->format('d/m/Y H:i') }}</td>
+                      <td>{{ $entrega->tipo }}</td>
+                      <td>{{ $entrega->cantidad_pollos }}</td>
+                      <td>{{ number_format((float) $entrega->peso_total_kg, 2) }} kg</td>
+                      <td>{{ number_format((float) $entrega->merma_kg, 2) }} kg</td>
+                      <td>S/ {{ number_format((float) $entrega->costo_total, 2) }}</td>
+                    </tr>
+                  @endforeach
+                </tbody>
+              </table>
+            </td>
+          </tr>
+        @endif
       @empty
         <tr><td colspan="8">Sin pagos para los filtros seleccionados.</td></tr>
       @endforelse
@@ -77,7 +112,7 @@
     @if($pagos->isNotEmpty())
       <tfoot>
         <tr>
-          <td class="total-etiqueta">TOTAL GENERAL</td>
+          <td class="total-etiqueta">{{ $etiquetaTotal }}</td>
           <td>S/ {{ number_format($totalGeneral, 2) }}</td>
           <td colspan="6"></td>
         </tr>

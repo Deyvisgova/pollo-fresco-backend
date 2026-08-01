@@ -30,6 +30,7 @@ Route::prefix('auth')->group(function () {
 
     Route::middleware(['auth:sanctum', 'active'])->group(function () {
         Route::get('/me', [AuthController::class, 'me']);
+        Route::put('/change-password', [AuthController::class, 'changePassword'])->middleware('throttle:5,1');
         Route::post('/logout', [AuthController::class, 'logout']);
     });
 });
@@ -45,6 +46,7 @@ Route::get('documentos/{tipo}/{numero}', [DocumentoIdentidadController::class, '
     ->middleware('throttle:30,1')
     ->whereIn('tipo', ['dni', 'ruc'])
     ->whereNumber('numero');
+Route::get('mantenimiento/google-drive/callback', [MantenimientoController::class, 'callbackGoogleDrive']);
 
 Route::middleware(['auth:sanctum', 'active'])->group(function () {
     Route::get('/user', fn (Request $request) => $request->user());
@@ -66,6 +68,7 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
         Route::get('entregas-proveedor-borradores', [EntregaProveedorController::class, 'borradores']);
         Route::put('entregas-proveedor-borrador', [EntregaProveedorController::class, 'guardarBorrador']);
         Route::delete('entregas-proveedor-borrador', [EntregaProveedorController::class, 'eliminarBorrador']);
+        Route::delete('entregas-proveedor-borradores/{usuarioId}/{borradorId}/lineas/{lineaIndice}', [EntregaProveedorController::class, 'eliminarLineaBorrador']);
         Route::delete('entregas-proveedor-borradores/{usuarioId}/{borradorId}', [EntregaProveedorController::class, 'eliminarTarjetaBorrador']);
         Route::get('otros-productos/productos', [OtrosProductosController::class, 'productosIndex']);
         Route::get('otros-productos/stock-disponible', [OtrosProductosController::class, 'stockDisponible']);
@@ -95,10 +98,12 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
         Route::apiResource('usuarios', UsuariosController::class);
 
         Route::get('mantenimiento', [MantenimientoController::class, 'index']);
+        Route::get('mantenimiento/google-drive/autorizar', [MantenimientoController::class, 'autorizarGoogleDrive'])->middleware('throttle:10,1');
+        Route::post('mantenimiento/google-drive/probar', [MantenimientoController::class, 'probarGoogleDrive'])->middleware('throttle:10,1');
         Route::post('mantenimiento/respaldos', [MantenimientoController::class, 'crearRespaldo']);
         Route::get('mantenimiento/respaldos/{archivo}/descargar', [MantenimientoController::class, 'descargar']);
         Route::post('mantenimiento/respaldos/{archivo}/restaurar', [MantenimientoController::class, 'restaurar'])->middleware('throttle:3,1');
-        Route::post('mantenimiento/reiniciar', [MantenimientoController::class, 'reiniciar'])->middleware('throttle:3,1');
+        Route::post('mantenimiento/restablecer-fabrica', [MantenimientoController::class, 'restablecerFabrica'])->middleware('throttle:3,1');
 
         Route::post('proveedores', [ProveedorController::class, 'store']);
         Route::put('proveedores/{proveedor}', [ProveedorController::class, 'update']);

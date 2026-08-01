@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
 use App\Services\Mantenimiento\RespaldoBaseDatosService;
+use App\Services\Mantenimiento\GoogleDriveService;
 use Illuminate\Support\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -14,7 +15,10 @@ use Throwable;
 
 class MantenimientoController extends Controller
 {
-    public function __construct(private readonly RespaldoBaseDatosService $respaldos)
+    public function __construct(
+        private readonly RespaldoBaseDatosService $respaldos,
+        private readonly GoogleDriveService $googleDrive
+    )
     {
     }
 
@@ -37,7 +41,34 @@ class MantenimientoController extends Controller
                 'semanal' => 'Domingo 02:30',
                 'mensual' => 'Dia 1 a las 03:00',
             ],
+            'google_drive' => $this->googleDrive->estado(),
         ]);
+    }
+
+    public function autorizarGoogleDrive(Request $request)
+    {
+        $this->autorizarAdministrador($request);
+        return response()->json(['url' => $this->googleDrive->urlAutorizacion((int) $request->user()->usuario_id)]);
+    }
+
+    public function callbackGoogleDrive(Request $request)
+    {
+        $frontend = rtrim((string) config('mantenimiento.google_drive.frontend_url'), '/');
+        try {
+            abort_if($request->filled('error'), 422, 'Google cancelo la autorizacion.');
+            $datos = $request->validate(['code' => ['required', 'string'], 'state' => ['required', 'string']]);
+            $this->googleDrive->completarAutorizacion($datos['code'], $datos['state']);
+            return redirect($frontend.'/privado/mantenimiento?google_drive=conectado');
+        } catch (Throwable $e) {
+            return redirect($frontend.'/privado/mantenimiento?google_drive=error');
+        }
+    }
+
+    public function probarGoogleDrive(Request $request)
+    {
+        $this->autorizarAdministrador($request);
+        $carpeta = $this->googleDrive->probar();
+        return response()->json(['message' => 'Conexion correcta con la carpeta '.$carpeta['nombre'].'.']);
     }
 
     public function crearRespaldo(Request $request)
@@ -46,9 +77,24 @@ class MantenimientoController extends Controller
 
         try {
             $respaldo = $this->respaldos->crear('manual');
-            $this->auditar($request, 'crear_respaldo', $respaldo['archivo']);
+            $subidoDrive = false;
+            $detalle = 'Copia local creada.';
+            try {
+                $this->googleDrive->subir($this->respaldos->rutaDescarga($respaldo['archivo']), $respaldo['archivo'], 'manual');
+                $subidoDrive = true;
+                $detalle = 'Copia local y Google Drive completadas.';
+            } catch (Throwable $e) {
+                $detalle = 'Copia local creada; Google Drive pendiente: '.$e->getMessage();
+            }
+            $this->auditar($request, 'crear_respaldo', $respaldo['archivo'], $subidoDrive ? 'completado' : 'parcial', $detalle);
 
-            return response()->json(['message' => 'Respaldo cifrado creado correctamente.', 'respaldo' => $respaldo], 201);
+            return response()->json([
+                'message' => $subidoDrive
+                    ? 'Respaldo cifrado creado y guardado en Google Drive.'
+                    : 'Respaldo local creado, pero no pudo subirse a Google Drive.',
+                'respaldo' => $respaldo,
+                'google_drive' => $subidoDrive,
+            ], 201);
         } catch (Throwable $e) {
             $this->auditar($request, 'crear_respaldo', null, 'fallido', $e->getMessage());
             throw $e;
@@ -88,26 +134,26 @@ class MantenimientoController extends Controller
         }
     }
 
-    public function reiniciar(Request $request)
+    public function restablecerFabrica(Request $request)
     {
         $this->autorizarAdministrador($request);
         $datos = $request->validate([
             'password' => ['required', 'string', 'max:255'],
-            'confirmacion' => ['required', Rule::in(['REINICIAR'])],
+            'confirmacion' => ['required', Rule::in(['RESTABLECER'])],
         ]);
         $this->validarPassword($request, $datos['password']);
 
         try {
-            $resultado = $this->respaldos->reiniciarDatos($request->user());
-            $this->auditar($request, 'reiniciar_datos', $resultado['respaldo_seguridad'], 'completado', 'Administrador conservado: '.$resultado['administrador_conservado']);
+            $resultado = $this->respaldos->restablecerFabrica($request->user());
+            $this->auditar($request, 'restablecer_fabrica', $resultado['respaldo_seguridad'], 'completado', 'Administrador conservado: '.$resultado['administrador_conservado']);
 
             return response()->json([
-                'message' => 'Datos operativos eliminados. El administrador fue conservado.',
+                'message' => 'Sistema restablecido de fábrica. Ya puedes configurarlo para la nueva empresa.',
                 'resultado' => $resultado,
                 'cerrar_sesion' => true,
             ]);
         } catch (Throwable $e) {
-            $this->auditar($request, 'reiniciar_datos', null, 'fallido', $e->getMessage());
+            $this->auditar($request, 'restablecer_fabrica', null, 'fallido', $e->getMessage());
             throw $e;
         }
     }

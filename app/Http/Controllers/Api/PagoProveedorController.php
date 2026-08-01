@@ -7,7 +7,7 @@ use App\Models\EntregaProveedor;
 use App\Models\PagoProveedor;
 use App\Services\ConfiguracionEmpresaService;
 use Barryvdh\DomPDF\Facade\Pdf;
-use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Support\Collection;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -20,21 +20,24 @@ class PagoProveedorController extends Controller
 
     public function index(Request $request)
     {
-        return response()->json($this->construirConsulta($request)->get());
+        return response()->json($this->construirConsulta($request));
     }
 
     public function pdf(Request $request)
     {
-        $pagos = $this->construirConsulta($request)->get();
+        $pagos = $this->construirConsulta($request);
         $filtroFechaDesde = trim((string) $request->query('fecha_desde', ''));
         $filtroFechaHasta = trim((string) $request->query('fecha_hasta', ''));
+        $filtroEstado = strtoupper(trim((string) $request->query('estado', '')));
 
         $html = view('pdf.pagos-proveedor', [
             'pagos' => $pagos,
             'fechaGeneracion' => now('America/Lima')->format('d/m/Y H:i:s'),
             'filtroFechaDesde' => $filtroFechaDesde,
             'filtroFechaHasta' => $filtroFechaHasta,
-            'totalGeneral' => (float) $pagos->sum('total'),
+            'tituloReporte' => $filtroEstado === 'NO_PAGADO' ? 'Deuda pendiente de proveedores' : 'Historial de pago de proveedores',
+            'totalGeneral' => (float) $pagos->sum($filtroEstado === 'NO_PAGADO' ? 'saldo' : 'total'),
+            'etiquetaTotal' => $filtroEstado === 'NO_PAGADO' ? 'DEUDA TOTAL' : 'TOTAL GENERAL',
             'empresa' => $this->configuracionEmpresaService->obtener(),
             'logoEmpresa' => $this->configuracionEmpresaService->logoDataUri(),
         ])->render();
@@ -117,46 +120,111 @@ class PagoProveedorController extends Controller
         });
     }
 
-    private function construirConsulta(Request $request): Builder
+    private function construirConsulta(Request $request): Collection
     {
         $search = mb_strtolower(trim((string) $request->query('search', '')));
         $fechaDesde = trim((string) $request->query('fecha_desde', ''));
         $fechaHasta = trim((string) $request->query('fecha_hasta', ''));
+        $estado = strtoupper(trim((string) $request->query('estado', '')));
 
-        $query = PagoProveedor::query()
+        $pagos = collect();
+        if ($estado !== 'NO_PAGADO') {
+            $query = PagoProveedor::query()
             ->when(Schema::hasColumn('pagos_proveedor', 'proveedor_id'), function ($builder) {
                 $builder->with('proveedor');
             })
             ->orderByDesc('creado_en')
             ->orderByDesc('pago_id');
 
-        if ($search !== '') {
-            $query->where(function ($subquery) use ($search) {
-                $subquery
-                    ->whereRaw('LOWER(estado) LIKE ?', ["%{$search}%"])
-                    ->orWhereRaw('CAST(pago_id AS CHAR) LIKE ?', ["%{$search}%"])
-                    ->when(Schema::hasColumn('pagos_proveedor', 'proveedor_pagado'), function ($builder) use ($search) {
-                        $builder->orWhereRaw('LOWER(proveedor_pagado) LIKE ?', ["%{$search}%"]);
-                    })
-                    ->when(Schema::hasColumn('pagos_proveedor', 'proveedor_id'), function ($builder) use ($search) {
-                        $builder->orWhereHas('proveedor', function ($proveedor) use ($search) {
-                            $proveedor
-                                ->whereRaw('LOWER(nombres) LIKE ?', ["%{$search}%"])
-                                ->orWhereRaw('LOWER(COALESCE(apellidos, \'\')) LIKE ?', ["%{$search}%"])
-                                ->orWhereRaw('LOWER(COALESCE(nombre_empresa, \'\')) LIKE ?', ["%{$search}%"]);
+            if ($estado === 'PAGADO') {
+                $query->where('estado', 'PAGADO');
+            }
+
+            if ($search !== '') {
+                $query->where(function ($subquery) use ($search) {
+                    $subquery
+                        ->whereRaw('LOWER(estado) LIKE ?', ["%{$search}%"])
+                        ->orWhereRaw('CAST(pago_id AS CHAR) LIKE ?', ["%{$search}%"])
+                        ->when(Schema::hasColumn('pagos_proveedor', 'proveedor_pagado'), function ($builder) use ($search) {
+                            $builder->orWhereRaw('LOWER(proveedor_pagado) LIKE ?', ["%{$search}%"]);
+                        })
+                        ->when(Schema::hasColumn('pagos_proveedor', 'proveedor_id'), function ($builder) use ($search) {
+                            $builder->orWhereHas('proveedor', function ($proveedor) use ($search) {
+                                $proveedor
+                                    ->whereRaw('LOWER(nombres) LIKE ?', ["%{$search}%"])
+                                    ->orWhereRaw('LOWER(COALESCE(apellidos, \'\')) LIKE ?', ["%{$search}%"])
+                                    ->orWhereRaw('LOWER(COALESCE(nombre_empresa, \'\')) LIKE ?', ["%{$search}%"]);
+                            });
                         });
-                    });
-            });
+                });
+            }
+
+            if ($fechaDesde !== '') {
+                $query->whereDate('creado_en', '>=', $fechaDesde);
+            }
+            if ($fechaHasta !== '') {
+                $query->whereDate('creado_en', '<=', $fechaHasta);
+            }
+            $pagos = $query->get();
         }
 
-        if ($fechaDesde !== '') {
-            $query->whereDate('creado_en', '>=', $fechaDesde);
+        $pendientes = collect();
+        if ($estado !== 'PAGADO' && Schema::hasColumn('entregas_proveedor', 'estado_pago')) {
+            $queryPendientes = EntregaProveedor::query()
+                ->with('proveedor')
+                ->where('estado_pago', 'PENDIENTE');
+
+            if ($search !== '') {
+                $queryPendientes->whereHas('proveedor', function ($proveedor) use ($search) {
+                    $proveedor
+                        ->whereRaw('LOWER(nombres) LIKE ?', ["%{$search}%"])
+                        ->orWhereRaw('LOWER(COALESCE(apellidos, \'\')) LIKE ?', ["%{$search}%"])
+                        ->orWhereRaw('LOWER(COALESCE(nombre_empresa, \'\')) LIKE ?', ["%{$search}%"]);
+                });
+            }
+            if ($fechaDesde !== '') {
+                $queryPendientes->whereDate('fecha_hora', '>=', $fechaDesde);
+            }
+            if ($fechaHasta !== '') {
+                $queryPendientes->whereDate('fecha_hora', '<=', $fechaHasta);
+            }
+
+            $pendientes = $queryPendientes->get()->groupBy('proveedor_id')->map(function ($entregas, $proveedorId) {
+                $primera = $entregas->first();
+                $proveedor = $primera->proveedor;
+                $nombrePersona = trim((string) (($proveedor?->nombres ?? '') . ' ' . ($proveedor?->apellidos ?? '')));
+                $nombreEmpresa = trim((string) ($proveedor?->nombre_empresa ?? ''));
+                $total = round((float) $entregas->sum('costo_total'), 2);
+                $fechas = $entregas->pluck('fecha_hora')->filter()->sort()->values();
+
+                return (object) [
+                    'pago_id' => -((int) $proveedorId),
+                    'proveedor_id' => (int) $proveedorId,
+                    'proveedor' => $proveedor,
+                    'proveedor_pagado' => $nombreEmpresa !== '' ? $nombreEmpresa : $nombrePersona,
+                    'total' => $total,
+                    'monto_transferencia' => 0,
+                    'monto_efectivo' => 0,
+                    'saldo' => $total,
+                    'estado' => 'NO PAGADO',
+                    'cantidad_entregas' => $entregas->count(),
+                    'fecha_desde' => $fechas->first()?->toDateString(),
+                    'fecha_hasta' => $fechas->last()?->toDateString(),
+                    'creado_en' => $fechas->last()?->toDateTimeString(),
+                    'detalle_entregas' => $entregas->sortBy('fecha_hora')->values()->map(function ($entrega) {
+                        return (object) [
+                            'fecha_hora' => $entrega->fecha_hora,
+                            'tipo' => $entrega->tipo ?: '-',
+                            'cantidad_pollos' => (int) $entrega->cantidad_pollos,
+                            'peso_total_kg' => (float) $entrega->peso_total_kg,
+                            'merma_kg' => (float) $entrega->merma_kg,
+                            'costo_total' => (float) $entrega->costo_total,
+                        ];
+                    }),
+                ];
+            })->values();
         }
 
-        if ($fechaHasta !== '') {
-            $query->whereDate('creado_en', '<=', $fechaHasta);
-        }
-
-        return $query;
+        return $pagos->concat($pendientes)->sortByDesc('creado_en')->values();
     }
 }

@@ -145,6 +145,60 @@ class EntregaProveedorController extends Controller
         return response()->json(['message' => 'Registro en curso finalizado']);
     }
 
+    public function eliminarLineaBorrador(
+        Request $request,
+        int $usuarioId,
+        string $borradorId,
+        int $lineaIndice
+    ) {
+        if ($request->user()?->role !== 'admin') {
+            return response()->json(['message' => 'No autorizado'], 403);
+        }
+
+        $registro = DB::table('borradores_entrega_proveedor')
+            ->where('usuario_id', $usuarioId)
+            ->first();
+        if (!$registro) {
+            return response()->json(['message' => 'Borrador no encontrado'], 404);
+        }
+
+        $tarjetas = json_decode($registro->contenido, true) ?: [];
+        $encontrada = false;
+        foreach ($tarjetas as &$tarjeta) {
+            if ((string) ($tarjeta['borradorId'] ?? '') !== $borradorId) {
+                continue;
+            }
+
+            $lineas = array_values($tarjeta['lineas'] ?? []);
+            if (!array_key_exists($lineaIndice, $lineas)) {
+                break;
+            }
+
+            array_splice($lineas, $lineaIndice, 1);
+            $tarjeta['lineas'] = array_values($lineas);
+            if ($tarjeta['lineas'] === []) {
+                $tarjeta['procesado'] = true;
+                $tarjeta['enviado'] = true;
+            }
+            $encontrada = true;
+            break;
+        }
+        unset($tarjeta);
+
+        if (!$encontrada) {
+            return response()->json(['message' => 'Fila no encontrada'], 404);
+        }
+
+        DB::table('borradores_entrega_proveedor')
+            ->where('usuario_id', $usuarioId)
+            ->update([
+                'contenido' => json_encode($tarjetas, JSON_UNESCAPED_UNICODE),
+                'actualizado_en' => now('America/Lima')->toDateTimeString(),
+            ]);
+
+        return response()->json(['message' => 'Fila eliminada del borrador']);
+    }
+
     /**
      * Listar entregas de proveedores.
      */

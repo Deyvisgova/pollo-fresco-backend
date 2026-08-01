@@ -302,9 +302,9 @@ class VentaController extends Controller
 
         $pedidoId = $request->integer('pedido_id') ?: null;
         if ($pedidoId !== null) {
-            if (!in_array($tipoComprobante, ['factura', 'boleta'], true)) {
+            if (!in_array($tipoComprobante, ['factura', 'boleta', 'nota-venta'], true)) {
                 return response()->json([
-                    'message' => 'Desde un pedido pagado solo puedes emitir boleta o factura.',
+                    'message' => 'Desde un pedido pagado solo puedes emitir nota de venta, boleta o factura.',
                 ], 422);
             }
             $pedido = Pedido::with(['detalles', 'pagos'])->find($pedidoId);

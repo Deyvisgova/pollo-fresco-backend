@@ -21,6 +21,23 @@ class AuthController extends Controller
 {
     private const TRUSTED_DEVICE_COOKIE = 'pollo_fresco_trusted_device';
 
+    public function changePassword(Request $request)
+    {
+        $validated = $request->validate([
+            'current_password' => ['required', 'string'],
+            'password' => ['required', 'confirmed', PasswordRule::min(12)->mixedCase()->letters()->numbers()->symbols()],
+        ]);
+
+        $user = $request->user();
+        if (! $user || ! Hash::check($validated['current_password'], $user->getAuthPassword())) {
+            return response()->json(['message' => 'La contraseña actual no es correcta.'], 422);
+        }
+
+        $user->forceFill(['password_hash' => Hash::make($validated['password'])])->save();
+
+        return response()->json(['message' => 'Tu contraseña fue actualizada correctamente.']);
+    }
+
     public function login(Request $request)
     {
         $validated = $request->validate([

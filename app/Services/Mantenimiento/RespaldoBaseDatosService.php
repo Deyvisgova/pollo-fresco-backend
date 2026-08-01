@@ -5,6 +5,7 @@ namespace App\Services\Mantenimiento;
 use App\Models\User;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Storage;
 use RuntimeException;
 
@@ -14,7 +15,7 @@ class RespaldoBaseDatosService
 
     public function crear(string $tipo = 'manual'): array
     {
-        $tipos = ['manual', 'diario', 'semanal', 'mensual', 'pre-restauracion', 'pre-reinicio'];
+        $tipos = ['manual', 'diario', 'semanal', 'mensual', 'pre-restauracion', 'pre-fabrica'];
         if (! in_array($tipo, $tipos, true)) {
             throw new RuntimeException('El tipo de respaldo no es valido.');
         }
@@ -140,11 +141,20 @@ class RespaldoBaseDatosService
         }
     }
 
-    public function reiniciarDatos(User $administrador): array
+    public function restablecerFabrica(User $administrador): array
     {
-        $respaldoSeguridad = $this->crear('pre-reinicio');
+        $respaldoSeguridad = $this->crear('pre-fabrica');
         $idAdministrador = (int) $administrador->getKey();
-        $tablasProtegidas = ['migrations', 'roles', 'usuarios', 'mantenimiento_auditorias', 'auditorias_seguridad'];
+        $tablasProtegidas = [
+            'migrations',
+            'roles',
+            'usuarios',
+            'pedido_estados',
+            'gasto_categorias',
+            'comprobante_series',
+            'mantenimiento_auditorias',
+            'auditorias_seguridad',
+        ];
         $tablas = $this->tablasBaseDatos();
 
         DB::unprepared('SET FOREIGN_KEY_CHECKS=0');
@@ -159,9 +169,26 @@ class RespaldoBaseDatosService
             DB::table('usuarios')->where('usuario_id', '<>', $idAdministrador)->delete();
             DB::table('usuarios')->where('usuario_id', $idAdministrador)->update(['activo' => 1]);
             DB::statement('ALTER TABLE usuarios AUTO_INCREMENT = '.($idAdministrador + 1));
+
+            if (DB::getSchemaBuilder()->hasTable('comprobante_series')) {
+                DB::table('comprobante_series')->update([
+                    'correlativo_actual' => 0,
+                    'actualizado_en' => now(),
+                ]);
+            }
+            if (DB::getSchemaBuilder()->hasTable('configuracion_empresa')) {
+                DB::table('configuracion_empresa')->insert([
+                    'nombre_empresa' => 'Nombre de la empresa',
+                    'logo_url' => null,
+                    'creado_en' => now(),
+                    'actualizado_en' => now(),
+                ]);
+            }
         } finally {
             DB::unprepared('SET FOREIGN_KEY_CHECKS=1');
         }
+
+        File::delete(storage_path('app/configuracion/pagina-publica.json'));
 
         return [
             'administrador_conservado' => $administrador->usuario,
