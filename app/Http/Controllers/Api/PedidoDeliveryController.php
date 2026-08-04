@@ -169,11 +169,9 @@ class PedidoDeliveryController extends Controller
             return response()->json(['message' => 'Para registrar un pago a cuenta debes indicar el monto pagado.'], 422);
         }
 
-        if ($pedido->delivery_usuario_id !== null && $pedido->delivery_usuario_id !== $request->user()->id) {
-            return response()->json(['message' => 'Este pedido no está asignado al delivery autenticado.'], 403);
-        }
-
         DB::transaction(function () use ($pedido, $payload, $request) {
+            $pedido = $this->bloquearPedidoParaGestion($pedido, $request->user());
+
             $pedido->estado_id = (int) $payload['estado_id'];
 
             if ($pedido->estado_id === 1) {
@@ -250,18 +248,11 @@ class PedidoDeliveryController extends Controller
             'monto' => ['required', 'numeric', 'gt:0'],
         ]);
 
-        if ((int) $pedido->estado_id === 3) {
-            return response()->json(['message' => 'No se puede registrar pago en un pedido cancelado.'], 422);
-        }
-
-        if (!$this->pedidoDisponibleParaDelivery($pedido, $request->user())) {
-            return response()->json(['message' => 'Debes tomar este pedido antes de registrar pagos.'], 403);
-        }
-
         DB::transaction(function () use ($pedido, $payload, $request) {
-            if ($this->usuarioEsDelivery($request->user()) && $pedido->delivery_usuario_id === null) {
-                $pedido->delivery_usuario_id = $request->user()->id;
-                $pedido->save();
+            $pedido = $this->bloquearPedidoParaGestion($pedido, $request->user());
+
+            if ((int) $pedido->estado_id === 3) {
+                abort(422, 'No se puede registrar pago en un pedido cancelado.');
             }
 
             $pagadoAntes = $this->montoPagadoPedido($pedido);
@@ -332,11 +323,21 @@ class PedidoDeliveryController extends Controller
 
         $hoy = now('America/Lima')->toDateString();
 
-        $pedidosPendientes = Pedido::query()
+        $query = Pedido::query()
             ->with(['cliente', 'detalles', 'pagos', 'delivery:usuario_id,nombres,apellidos', 'vendedor:usuario_id,nombres,apellidos'])
             ->where('tipo_pedido', 'DELIVERY')
             ->where('estado_id', 2)
-            ->whereDate('fecha_hora_creacion', '<', $hoy)
+            ->whereDate('fecha_hora_creacion', '<', $hoy);
+
+        if ($this->usuarioEsDelivery($request->user())) {
+            $query->where(function ($subquery) use ($request) {
+                $subquery
+                    ->whereNull('delivery_usuario_id')
+                    ->orWhere('delivery_usuario_id', $request->user()->id);
+            });
+        }
+
+        $pedidosPendientes = $query
             ->orderBy('fecha_hora_creacion')
             ->orderBy('pedido_id')
             ->get()
@@ -415,43 +416,11 @@ class PedidoDeliveryController extends Controller
     }
 
     /**
-     * Asigna un pedido visible al delivery autenticado.
-     */
-    public function tomarPedido(Request $request, Pedido $pedido)
-    {
-        $this->asegurarColumnasPedidos();
-        $this->asegurarEstadosDelivery();
-
-        if (!$this->usuarioEsDelivery($request->user())) {
-            return response()->json(['message' => 'Solo el rol delivery puede tomar pedidos.'], 403);
-        }
-
-        if (($pedido->tipo_pedido ?? 'DELIVERY') !== 'DELIVERY') {
-            return response()->json(['message' => 'Solo se pueden tomar pedidos delivery.'], 422);
-        }
-
-        if ($pedido->delivery_usuario_id !== null && $pedido->delivery_usuario_id !== $request->user()->id) {
-            return response()->json(['message' => 'Este pedido ya fue tomado por otro delivery.'], 409);
-        }
-
-        $pedido->delivery_usuario_id = $request->user()->id;
-        $pedido->save();
-
-        return response()->json(
-            $this->anexarResumenPago($pedido->fresh(['cliente', 'detalles', 'pagos', 'delivery:usuario_id,nombres,apellidos', 'vendedor:usuario_id,nombres,apellidos']))
-        );
-    }
-
-    /**
      * Guarda coordenadas y evidencia del domicilio para futuros deliveries.
      */
     public function actualizarUbicacionEvidencia(Request $request, Pedido $pedido)
     {
         $this->asegurarColumnasClientes();
-
-        if (!$this->pedidoDisponibleParaDelivery($pedido, $request->user())) {
-            return response()->json(['message' => 'Debes tomar este pedido antes de editar la ubicacion.'], 403);
-        }
 
         $payload = $request->validate([
             'latitud' => ['nullable', 'numeric', 'between:-90,90'],
@@ -469,9 +438,8 @@ class PedidoDeliveryController extends Controller
         }
 
         DB::transaction(function () use ($pedido, $payload, $request) {
-            if ($this->usuarioEsDelivery($request->user()) && $pedido->delivery_usuario_id === null) {
-                $pedido->delivery_usuario_id = $request->user()->id;
-            }
+            $pedido = $this->bloquearPedidoParaGestion($pedido, $request->user());
+            $pedido->loadMissing('cliente');
 
             $fotoFrontisUrl = array_key_exists('foto_frontis_url', $payload) && trim((string) ($payload['foto_frontis_url'] ?? '')) !== ''
                 ? trim((string) $payload['foto_frontis_url'])
@@ -762,16 +730,38 @@ class PedidoDeliveryController extends Controller
         return ($usuario?->role ?? null) === 'delivery' || (int) ($usuario?->rol_id ?? 0) === 3;
     }
 
-    private function pedidoDisponibleParaDelivery(Pedido $pedido, ?object $usuario): bool
+    /**
+     * Bloquea y asigna el pedido de forma atomica para que dos repartidores no
+     * puedan gestionarlo simultaneamente.
+     */
+    private function bloquearPedidoParaGestion(Pedido $pedido, ?object $usuario): Pedido
     {
+        $pedidoBloqueado = Pedido::query()
+            ->whereKey($pedido->getKey())
+            ->lockForUpdate()
+            ->firstOrFail();
+
         if (!$this->usuarioEsDelivery($usuario)) {
-            return true;
+            return $pedidoBloqueado;
         }
 
-        if (($pedido->tipo_pedido ?? 'DELIVERY') !== 'DELIVERY') {
-            return false;
+        abort_if(
+            ($pedidoBloqueado->tipo_pedido ?? 'DELIVERY') !== 'DELIVERY',
+            422,
+            'El rol delivery solo puede gestionar pedidos delivery.'
+        );
+        abort_if(
+            $pedidoBloqueado->delivery_usuario_id !== null
+                && (int) $pedidoBloqueado->delivery_usuario_id !== (int) $usuario->id,
+            403,
+            'Este pedido esta asignado a otro delivery.'
+        );
+
+        if ($pedidoBloqueado->delivery_usuario_id === null) {
+            $pedidoBloqueado->delivery_usuario_id = $usuario->id;
+            $pedidoBloqueado->save();
         }
 
-        return $pedido->delivery_usuario_id === null || (int) $pedido->delivery_usuario_id === (int) $usuario->id;
+        return $pedidoBloqueado;
     }
 }

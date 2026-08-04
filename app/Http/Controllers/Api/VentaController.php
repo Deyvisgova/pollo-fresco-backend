@@ -28,7 +28,10 @@ class VentaController extends Controller
             'tipo' => ['required', 'string', 'max:20'],
         ]);
 
-        return response()->json($this->correlativos->vistaPrevia((string) $request->query('tipo')));
+        return response()->json(array_merge(
+            $this->correlativos->vistaPrevia((string) $request->query('tipo')),
+            ['fecha_lima' => now('America/Lima')->toDateString()]
+        ));
     }
 
     public function enviarSunat(int $ventaId)
@@ -75,7 +78,7 @@ class VentaController extends Controller
                     'serie' => $correlativo['serie'],
                     'numero' => $correlativo['numero'],
                     'estado_sunat' => 'NO_ENVIADO',
-                    'fecha_emision' => now()->toDateString(),
+                    'fecha_emision' => now('America/Lima')->toDateString(),
                     'moneda' => $referencia->moneda,
                     'forma_pago' => 'Contado',
                     'metodo_pago' => $referencia->metodo_pago,
@@ -155,7 +158,7 @@ class VentaController extends Controller
                     'serie' => $correlativo['serie'],
                     'numero' => $correlativo['numero'],
                     'estado_sunat' => 'NO_ENVIADO',
-                    'fecha_emision' => now()->toDateString(),
+                    'fecha_emision' => now('America/Lima')->toDateString(),
                     'moneda' => $referencia->moneda,
                     'forma_pago' => 'Contado',
                     'metodo_pago' => $referencia->metodo_pago,
@@ -246,6 +249,13 @@ class VentaController extends Controller
     {
         $this->autorizarFacturacion($request);
         $this->asegurarTablasVenta();
+
+        // Un navegador abierto de noche puede calcular mañana usando UTC.
+        // Si ocurre, se corrige al día vigente en Perú antes de validar/guardar.
+        $fechaHoyLima = now('America/Lima')->toDateString();
+        if ((string) $request->input('fecha_emision') > $fechaHoyLima) {
+            $request->merge(['fecha_emision' => $fechaHoyLima]);
+        }
 
         $validator = Validator::make($request->all(), [
             'tipo_comprobante' => ['required', 'string', 'in:factura,boleta,nota-venta'],
@@ -351,6 +361,10 @@ class VentaController extends Controller
 
         DB::beginTransaction();
         try {
+            if ($tipoComprobante === 'nota-venta') {
+                $this->asegurarSerieNotaVenta();
+            }
+
             $correlativo = $this->correlativos->reservar($tipoComprobante);
 
             try {
@@ -703,6 +717,34 @@ class VentaController extends Controller
             'KG', 'KGM' => 'KGM',
             default => 'NIU',
         };
+    }
+
+    /**
+     * Instalaciones anteriores pueden tener las series electronicas pero no la
+     * serie interna NV. Se crea o reactiva antes de reservar el correlativo.
+     */
+    private function asegurarSerieNotaVenta(): void
+    {
+        if (!Schema::hasTable('comprobante_series')) {
+            return;
+        }
+
+        DB::table('comprobante_series')->insertOrIgnore([
+            'codigo_tipo_comprobante' => 'NV',
+            'nombre_tipo' => 'Nota de venta interna',
+            'serie' => 'NV01',
+            'correlativo_actual' => 0,
+            'activo' => true,
+            'creado_en' => now(),
+        ]);
+
+        DB::table('comprobante_series')
+            ->where('codigo_tipo_comprobante', 'NV')
+            ->where('serie', 'NV01')
+            ->update([
+                'nombre_tipo' => 'Nota de venta interna',
+                'activo' => true,
+            ]);
     }
 
     private function autorizarFacturacion(Request $request): void
