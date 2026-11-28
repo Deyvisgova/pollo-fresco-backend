@@ -41,6 +41,7 @@ Route::get('pagina-publica', [PaginaPublicaController::class, 'mostrar']);
 Route::get('pagina-publica/multimedia/{id}', [CmsPaginaPublicaController::class, 'verMultimedia'])->whereNumber('id');
 Route::get('configuracion/empresa', [ConfiguracionController::class, 'mostrarEmpresa']);
 Route::get('frontis/{archivo}', [PedidoDeliveryController::class, 'mostrarFotoFrontis'])
+    ->middleware(['auth:sanctum', 'active'])
     ->where('archivo', '[A-Za-z0-9._-]+');
 Route::get('documentos/{tipo}/{numero}', [DocumentoIdentidadController::class, 'mostrar'])
     ->middleware('throttle:30,1')
