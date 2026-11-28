@@ -188,7 +188,6 @@ class RespaldoBaseDatosService
             DB::unprepared('SET FOREIGN_KEY_CHECKS=1');
         }
 
-        File::delete(storage_path('app/configuracion/pagina-publica.json'));
 
         return [
             'administrador_conservado' => $administrador->usuario,

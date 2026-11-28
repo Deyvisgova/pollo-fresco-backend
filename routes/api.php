@@ -13,6 +13,7 @@ use App\Http\Controllers\Api\OperacionSunatController;
 use App\Http\Controllers\Api\OtrosProductosController;
 use App\Http\Controllers\Api\PagoProveedorController;
 use App\Http\Controllers\Api\PaginaPublicaController;
+use App\Http\Controllers\Api\CmsPaginaPublicaController;
 use App\Http\Controllers\Api\PedidoDeliveryController;
 use App\Http\Controllers\Api\ProveedorController;
 use App\Http\Controllers\Api\ReporteController;
@@ -37,8 +38,7 @@ Route::prefix('auth')->group(function () {
 
 // El sitio publico solo expone contenido de lectura.
 Route::get('pagina-publica', [PaginaPublicaController::class, 'mostrar']);
-Route::get('pagina-publica/imagenes/{archivo}', [PaginaPublicaController::class, 'mostrarImagen'])
-    ->where('archivo', '[A-Za-z0-9._-]+');
+Route::get('pagina-publica/multimedia/{id}', [CmsPaginaPublicaController::class, 'verMultimedia'])->whereNumber('id');
 Route::get('configuracion/empresa', [ConfiguracionController::class, 'mostrarEmpresa']);
 Route::get('frontis/{archivo}', [PedidoDeliveryController::class, 'mostrarFotoFrontis'])
     ->where('archivo', '[A-Za-z0-9._-]+');
@@ -148,8 +148,16 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
         Route::get('configuracion/sunat', [ConfiguracionSunatController::class, 'mostrar']);
         Route::put('configuracion/sunat', [ConfiguracionSunatController::class, 'guardar']);
         Route::post('configuracion/sunat/certificado', [ConfiguracionSunatController::class, 'subirCertificado']);
-        Route::put('pagina-publica', [PaginaPublicaController::class, 'guardar']);
-        Route::post('pagina-publica/imagen', [PaginaPublicaController::class, 'subirImagen']);
+        Route::get('cms/pagina-publica', [CmsPaginaPublicaController::class, 'estado']);
+        Route::put('cms/pagina-publica/borrador', [CmsPaginaPublicaController::class, 'guardarBorrador']);
+        Route::post('cms/pagina-publica/publicar', [CmsPaginaPublicaController::class, 'publicar']);
+        Route::post('cms/pagina-publica/versiones/{versionId}/restaurar', [CmsPaginaPublicaController::class, 'restaurar'])->whereNumber('versionId');
+        Route::post('cms/multimedia', [CmsPaginaPublicaController::class, 'subirMultimedia']);
+        Route::delete('cms/multimedia/{id}', [CmsPaginaPublicaController::class, 'eliminarMultimedia'])->whereNumber('id');
+        Route::post('cms/ofertas', [CmsPaginaPublicaController::class, 'guardarOferta']);
+        Route::put('cms/ofertas/{id}', [CmsPaginaPublicaController::class, 'guardarOferta'])->whereNumber('id');
+        Route::delete('cms/ofertas/{id}', [CmsPaginaPublicaController::class, 'eliminarOferta'])->whereNumber('id');
+        Route::put('cms/productos/{productoId}', [CmsPaginaPublicaController::class, 'guardarProductoPublico'])->whereNumber('productoId');
 
         Route::get('ventas', [VentaController::class, 'index']);
         Route::post('ventas/{ventaId}/nota-credito', [VentaController::class, 'crearNotaCredito']);

@@ -3,136 +3,28 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
-use Illuminate\Http\Request;
-use Illuminate\Support\Facades\File;
-use Illuminate\Support\Str;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 class PaginaPublicaController extends Controller
 {
     public function mostrar()
     {
-        return response()->json($this->contenido());
-    }
+        $contenido = $this->contenido();
 
-    public function guardar(Request $request)
-    {
-        $datos = $request->validate([
-            'titulo_portada' => ['required', 'string', 'max:120'],
-            'descripcion_portada' => ['required', 'string', 'max:500'],
-            'slides' => ['required', 'array', 'min:1', 'max:12'],
-            'slides.*.titulo' => ['required', 'string', 'max:100'],
-            'slides.*.resumen' => ['required', 'string', 'max:300'],
-            'slides.*.detalle' => ['nullable', 'string', 'max:400'],
-            'slides.*.imagen_url' => ['nullable', 'string', 'max:500'],
-            'banner_nosotros_url' => ['nullable', 'string', 'max:500'],
-            'banner_productos_url' => ['nullable', 'string', 'max:500'],
-            'banner_clientes_url' => ['nullable', 'string', 'max:500'],
-            'banner_contacto_url' => ['nullable', 'string', 'max:500'],
-            'titulo_productos' => ['required', 'string', 'max:150'],
-            'descripcion_productos' => ['required', 'string', 'max:500'],
-            'titulo_clientes' => ['required', 'string', 'max:150'],
-            'descripcion_clientes' => ['required', 'string', 'max:500'],
-            'titulo_contacto' => ['required', 'string', 'max:150'],
-            'descripcion_contacto' => ['required', 'string', 'max:500'],
-            'descripcion_footer' => ['required', 'string', 'max:500'],
-            'productos_destacados' => ['required', 'array', 'min:1', 'max:30'],
-            'productos_destacados.*.nombre' => ['required', 'string', 'max:100'],
-            'productos_destacados.*.descripcion' => ['required', 'string', 'max:400'],
-            'productos_destacados.*.precio' => ['nullable', 'string', 'max:60'],
-            'productos_destacados.*.imagen_url' => ['nullable', 'string', 'max:500'],
-            'testimonios' => ['required', 'array', 'min:1', 'max:30'],
-            'testimonios.*.autor' => ['required', 'string', 'max:120'],
-            'testimonios.*.texto' => ['required', 'string', 'max:500'],
-            'titulo_nosotros' => ['required', 'string', 'max:150'],
-            'descripcion_nosotros' => ['required', 'string', 'max:1200'],
-            'mision' => ['nullable', 'string', 'max:500'],
-            'vision' => ['nullable', 'string', 'max:500'],
-            'valores' => ['nullable', 'string', 'max:500'],
-            'direccion' => ['nullable', 'string', 'max:250'],
-            'horario' => ['nullable', 'string', 'max:150'],
-            'telefono' => ['nullable', 'string', 'max:30'],
-            'whatsapp' => ['nullable', 'string', 'max:30'],
-            'correo' => ['nullable', 'email', 'max:150'],
-            'facebook_url' => ['nullable', 'string', 'max:500'],
-            'instagram_url' => ['nullable', 'string', 'max:500'],
-            'tiktok_url' => ['nullable', 'string', 'max:500'],
-            'mostrar_nosotros' => ['required', 'boolean'],
-            'mostrar_contacto' => ['required', 'boolean'],
-        ]);
-
-        File::ensureDirectoryExists(storage_path('app/configuracion'));
-        File::put($this->ruta(), json_encode(array_merge($this->contenido(), $datos), JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE));
-
-        return response()->json(['message' => 'Pagina publica actualizada.', 'contenido' => $this->contenido()]);
-    }
-
-    public function subirImagen(Request $request)
-    {
-        $datos = $request->validate([
-            'imagen' => ['required', 'image', 'max:5120'],
-            'carpeta' => ['required', 'in:slider,banners,productos'],
-        ]);
-        $archivo = $datos['imagen'];
-        $directorio = public_path('assets/images/pagina-publica/' . $datos['carpeta']);
-        File::ensureDirectoryExists($directorio);
-        $dimensiones = [
-            'slider' => [1600, 700],
-            'banners' => [1200, 300],
-            'productos' => [900, 650],
-        ][$datos['carpeta']];
-        $nombre = 'imagen-' . Str::uuid() . '.webp';
-        $this->guardarImagenAjustada(
-            $archivo->getRealPath(),
-            $directorio . DIRECTORY_SEPARATOR . $nombre,
-            $dimensiones[0],
-            $dimensiones[1]
-        );
-
-        return response()->json([
-            'imagen_url' => asset('assets/images/pagina-publica/' . $datos['carpeta'] . '/' . rawurlencode($nombre)),
-        ]);
-    }
-
-    /**
-     * Estira imagenes pequeñas y recorta al centro las grandes para ocupar la medida exacta.
-     */
-    private function guardarImagenAjustada(string $origen, string $destino, int $anchoDestino, int $altoDestino): void
-    {
-        $contenido = File::get($origen);
-        $imagen = imagecreatefromstring($contenido);
-        abort_unless($imagen !== false, 422, 'No se pudo procesar la imagen.');
-
-        $anchoOrigen = imagesx($imagen);
-        $altoOrigen = imagesy($imagen);
-        $lienzo = imagecreatetruecolor($anchoDestino, $altoDestino);
-        if ($anchoOrigen < $anchoDestino || $altoOrigen < $altoDestino) {
-            imagecopyresampled($lienzo, $imagen, 0, 0, 0, 0, $anchoDestino, $altoDestino, $anchoOrigen, $altoOrigen);
-        } else {
-            $escala = max($anchoDestino / $anchoOrigen, $altoDestino / $altoOrigen);
-            $anchoRecorte = max(1, (int) round($anchoDestino / $escala));
-            $altoRecorte = max(1, (int) round($altoDestino / $escala));
-            $xOrigen = max(0, (int) floor(($anchoOrigen - $anchoRecorte) / 2));
-            $yOrigen = max(0, (int) floor(($altoOrigen - $altoRecorte) / 2));
-            imagecopyresampled($lienzo, $imagen, 0, 0, $xOrigen, $yOrigen, $anchoDestino, $altoDestino, $anchoRecorte, $altoRecorte);
+        if (Schema::hasTable('cms_contenidos')) {
+            $registro = DB::table('cms_contenidos')->where('clave', 'pagina_publica')->first();
+            if ($registro?->contenido_publicado) {
+                $contenido = array_merge($contenido, json_decode($registro->contenido_publicado, true) ?: []);
+            }
+            $contenido['ofertas'] = $this->ofertasPublicas();
+            $contenido['productos_catalogo'] = $this->productosPublicos();
         }
-        imagewebp($lienzo, $destino, 84);
 
-        imagedestroy($imagen);
-        imagedestroy($lienzo);
+        return response()->json($contenido);
     }
 
-    public function mostrarImagen(string $archivo)
-    {
-        abort_unless($archivo === basename($archivo) && preg_match('/^[A-Za-z0-9._-]+$/', $archivo), 404);
-        $ruta = storage_path('app/pagina-publica/imagenes/' . $archivo);
-        abort_unless(File::exists($ruta), 404);
-
-        return response()->file($ruta, [
-            'Cache-Control' => 'public, max-age=31536000, immutable',
-        ]);
-    }
-
-    private function contenido(): array
+    public function contenido(): array
     {
         $base = [
             'titulo_portada' => 'Pollo fresco, directo del mercado a tu cocina',
@@ -158,11 +50,6 @@ class PaginaPublicaController extends Controller
             'titulo_contacto' => 'Contactanos en el mercado Ayaymama',
             'descripcion_contacto' => 'Coordinemos tu pedido diario o mayorista. Respondemos rapido por WhatsApp.',
             'descripcion_footer' => 'Productos frescos con atencion diaria y entregas coordinadas.',
-            'productos_destacados' => [
-                ['nombre' => 'Pollo entero', 'descripcion' => 'Ideal para asados, guisos y negocios.', 'precio' => 'Desde S/ 12.00', 'imagen_url' => 'assets/images/carusel/carousel-2.svg'],
-                ['nombre' => 'Pechuga premium', 'descripcion' => 'Corte limpio para porciones saludables.', 'precio' => 'Desde S/ 14.50', 'imagen_url' => 'assets/images/carusel/carousel-1.svg'],
-                ['nombre' => 'Pierna y muslo', 'descripcion' => 'Jugosos y rendidores para distintas preparaciones.', 'precio' => 'Desde S/ 11.00', 'imagen_url' => 'assets/images/carusel/carousel-3.svg'],
-            ],
             'testimonios' => [
                 ['autor' => 'Polleria Don Lucho', 'texto' => 'Siempre encuentro productos frescos y el pedido llega puntual.'],
                 ['autor' => 'Restaurante La Parra', 'texto' => 'Buena atencion y precios claros, ideal para mi negocio.'],
@@ -180,13 +67,44 @@ class PaginaPublicaController extends Controller
             'mostrar_contacto' => true,
         ];
 
-        return File::exists($this->ruta())
-            ? array_merge($base, json_decode(File::get($this->ruta()), true) ?: [])
-            : $base;
+        return $base;
     }
 
-    private function ruta(): string
+    private function ofertasPublicas(): array
     {
-        return storage_path('app/configuracion/pagina-publica.json');
+        if (! Schema::hasTable('cms_ofertas')) {
+            return [];
+        }
+
+        return DB::table('cms_ofertas as o')
+            ->leftJoin('cms_multimedia as m', 'm.cms_multimedia_id', '=', 'o.cms_multimedia_id')
+            ->where('o.activa', true)
+            ->where(fn ($q) => $q->whereNull('o.inicia_en')->orWhere('o.inicia_en', '<=', now()))
+            ->where(fn ($q) => $q->whereNull('o.finaliza_en')->orWhere('o.finaliza_en', '>=', now()))
+            ->orderBy('o.orden')->orderByDesc('o.cms_oferta_id')
+            ->select('o.*', 'm.cms_multimedia_id as imagen_id')
+            ->get()->map(function ($oferta) {
+                $fila = (array) $oferta;
+                $fila['imagen_url'] = $oferta->imagen_id ? url('/api/pagina-publica/multimedia/' . $oferta->imagen_id) : null;
+                return $fila;
+            })->all();
+    }
+
+    private function productosPublicos(): array
+    {
+        if (! Schema::hasTable('cms_productos_publicos')) {
+            return [];
+        }
+
+        return DB::table('cms_productos_publicos as cp')
+            ->join('productos as p', 'p.producto_id', '=', 'cp.producto_id')
+            ->leftJoin('cms_multimedia as m', 'm.cms_multimedia_id', '=', 'cp.cms_multimedia_id')
+            ->where('cp.visible', true)->where('p.activo', true)
+            ->orderBy('cp.orden')->select('cp.*', 'p.nombre', 'p.grupo_venta', 'm.cms_multimedia_id as imagen_id')
+            ->get()->map(function ($producto) {
+                $fila = (array) $producto;
+                $fila['imagen_url'] = $producto->imagen_id ? url('/api/pagina-publica/multimedia/' . $producto->imagen_id) : null;
+                return $fila;
+            })->all();
     }
 }
