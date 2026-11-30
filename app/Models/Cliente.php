@@ -32,6 +32,7 @@ class Cliente extends Model
         'direccion',
         'direccion_fiscal',
         'referencias',
+        'activo',
         'latitud',
         'longitud',
         'foto_frontis_url',
@@ -50,5 +51,6 @@ class Cliente extends Model
         'latitud' => 'decimal:7',
         'longitud' => 'decimal:7',
         'ubicacion_actualizada_en' => 'datetime',
+        'activo' => 'boolean',
     ];
 }

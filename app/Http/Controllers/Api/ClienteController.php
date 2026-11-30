@@ -5,8 +5,6 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Models\Cliente;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\DB;
-use Illuminate\Database\QueryException;
 use Illuminate\Validation\Rule;
 
 class ClienteController extends Controller
@@ -19,6 +17,10 @@ class ClienteController extends Controller
         $search = trim((string) $request->query('search', ''));
 
         $query = Cliente::query();
+
+        if (! $request->boolean('incluir_inactivos')) {
+            $query->where('activo', true);
+        }
 
         if ($search !== '') {
             $query->where(function ($builder) use ($search) {
@@ -33,9 +35,14 @@ class ClienteController extends Controller
             });
         }
 
-        return response()->json(
-            $query->orderBy('nombres')->get()
-        );
+        $query->orderBy('nombres');
+
+        if ($request->filled('limit')) {
+            $limit = max(1, min((int) $request->query('limit'), 50));
+            $query->limit($limit);
+        }
+
+        return response()->json($query->get());
     }
 
     /**
@@ -71,25 +78,23 @@ class ClienteController extends Controller
     }
 
     /**
-     * Eliminar un cliente.
+     * Inactivar o reactivar un cliente sin perder su historial.
      */
-    public function destroy(Cliente $cliente)
+    public function actualizarEstado(Request $request, Cliente $cliente)
     {
-        if (DB::table('pedidos')->where('cliente_id', $cliente->cliente_id)->exists()) {
-            return response()->json([
-                'message' => 'No se puede eliminar este cliente porque tiene pedidos registrados. Puedes editar sus datos, pero no borrarlo.'
-            ], 409);
-        }
+        $validated = $request->validate([
+            'activo' => ['required', 'boolean'],
+        ]);
 
-        try {
-            $cliente->delete();
-        } catch (QueryException $exception) {
-            return response()->json([
-                'message' => 'No se puede eliminar este cliente porque tiene registros relacionados en el sistema.'
-            ], 409);
-        }
+        $cliente->activo = (bool) $validated['activo'];
+        $cliente->save();
 
-        return response()->json(['message' => 'Cliente eliminado correctamente.']);
+        return response()->json([
+            'message' => $cliente->activo
+                ? 'Cliente reactivado correctamente.'
+                : 'Cliente inactivado correctamente.',
+            'cliente' => $cliente,
+        ]);
     }
 
     /**
@@ -100,20 +105,20 @@ class ClienteController extends Controller
         return $request->validate([
             'dni' => [
                 'nullable',
-                'string',
-                'size:8',
+                'required_without:ruc',
+                'digits:8',
                 Rule::unique('clientes', 'dni')->ignore($clienteId, 'cliente_id'),
             ],
             'ruc' => [
                 'nullable',
-                'string',
-                'size:11',
+                'required_without:dni',
+                'digits:11',
                 Rule::unique('clientes', 'ruc')->ignore($clienteId, 'cliente_id'),
             ],
-            'nombres' => ['nullable', 'string', 'max:80'],
+            'nombres' => ['nullable', 'required_with:dni', 'string', 'max:80'],
             'apellidos' => ['nullable', 'string', 'max:80'],
-            'nombre_empresa' => ['nullable', 'string', 'max:100'],
-            'celular' => ['nullable', 'string', 'size:9'],
+            'nombre_empresa' => ['nullable', 'required_with:ruc', 'string', 'max:100'],
+            'celular' => ['nullable', 'digits:9'],
             'direccion' => ['nullable', 'string', 'max:200'],
             'direccion_fiscal' => ['nullable', 'string', 'max:200'],
             'referencias' => ['nullable', 'string', 'max:250'],

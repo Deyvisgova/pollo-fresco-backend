@@ -108,10 +108,11 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
         Route::post('proveedores', [ProveedorController::class, 'store']);
         Route::put('proveedores/{proveedor}', [ProveedorController::class, 'update']);
         Route::patch('proveedores/{proveedor}', [ProveedorController::class, 'update']);
+        Route::patch('proveedores/{proveedor}/estado', [ProveedorController::class, 'cambiarEstado']);
         Route::delete('proveedores/{proveedor}', [ProveedorController::class, 'destroy']);
         Route::put('clientes/{cliente}', [ClienteController::class, 'update']);
+        Route::patch('clientes/{cliente}/estado', [ClienteController::class, 'actualizarEstado']);
         Route::patch('clientes/{cliente}', [ClienteController::class, 'update']);
-        Route::delete('clientes/{cliente}', [ClienteController::class, 'destroy']);
         Route::put('entregas-proveedor/{entregaProveedor}', [EntregaProveedorController::class, 'update']);
         Route::delete('entregas-proveedor/{entregaProveedor}', [EntregaProveedorController::class, 'destroy']);
         Route::get('pagos-proveedor', [PagoProveedorController::class, 'index']);
@@ -167,6 +168,7 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
         Route::get('ventas/{ventaId}/xml', [VentaController::class, 'xml']);
         Route::get('ventas/{ventaId}/cdr', [VentaController::class, 'cdr']);
         Route::get('sunat/resumenes', [OperacionSunatController::class, 'resumenes']);
+        Route::get('sunat/resumenes-pendientes', [OperacionSunatController::class, 'resumenesPendientes']);
         Route::post('sunat/resumenes', [OperacionSunatController::class, 'enviarResumen']);
         Route::post('sunat/resumenes/{resumenId}/consultar', [OperacionSunatController::class, 'consultarResumen']);
         Route::get('sunat/bajas', [OperacionSunatController::class, 'bajas']);

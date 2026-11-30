@@ -73,6 +73,22 @@ class ProveedorController extends Controller
     }
 
     /**
+     * Activar o inactivar un proveedor sin eliminar su historial.
+     */
+    public function cambiarEstado(Request $request, int $proveedor)
+    {
+        $validated = $request->validate([
+            'activo' => ['required', 'boolean'],
+        ]);
+
+        $proveedorModel = Proveedor::findOrFail($proveedor);
+        $proveedorModel->activo = $validated['activo'];
+        $proveedorModel->save();
+
+        return response()->json($proveedorModel);
+    }
+
+    /**
      * Eliminar un proveedor.
      */
     public function destroy(int $proveedor)
@@ -120,20 +136,23 @@ class ProveedorController extends Controller
         return $request->validate([
             'dni' => [
                 'nullable',
+                'required_without:ruc',
                 'string',
                 'size:8',
                 Rule::unique('proveedores', 'dni')->ignore($proveedorId, 'proveedor_id'),
             ],
             'ruc' => [
                 'nullable',
+                'required_without:dni',
                 'string',
                 'size:11',
                 Rule::unique('proveedores', 'ruc')->ignore($proveedorId, 'proveedor_id'),
             ],
-            'nombre_empresa' => ['nullable', 'string', 'max:100'],
-            'nombres' => ['nullable', 'string', 'max:80'],
+            'nombre_empresa' => ['nullable', 'required_without:nombres', 'string', 'max:100'],
+            'nombres' => ['nullable', 'required_without:nombre_empresa', 'string', 'max:80'],
             'apellidos' => ['nullable', 'string', 'max:80'],
             'direccion' => ['nullable', 'string', 'max:200'],
+            'direccion_fiscal' => ['nullable', 'string', 'max:200'],
             'telefono' => ['nullable', 'string', 'max:9'],
         ]);
     }
@@ -147,6 +166,7 @@ class ProveedorController extends Controller
         $payload['apellidos'] = isset($payload['apellidos']) ? trim((string) $payload['apellidos']) : '';
         $payload['nombre_empresa'] = isset($payload['nombre_empresa']) ? trim((string) $payload['nombre_empresa']) : '';
         $payload['direccion'] = isset($payload['direccion']) ? trim((string) $payload['direccion']) : '';
+        $payload['direccion_fiscal'] = isset($payload['direccion_fiscal']) ? trim((string) $payload['direccion_fiscal']) : null;
         $payload['telefono'] = isset($payload['telefono']) ? trim((string) $payload['telefono']) : '';
 
         return $payload;

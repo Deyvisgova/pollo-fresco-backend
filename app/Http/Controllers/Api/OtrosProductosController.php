@@ -109,6 +109,7 @@ class OtrosProductosController extends Controller
         $validator = Validator::make($request->all(), [
             'nombre' => ['required', 'string', 'max:80'],
             'grupo_venta' => ['required', 'in:HUEVOS,CONGELADO,OTROS'],
+            'activo' => ['nullable', 'boolean'],
         ]);
 
         if ($validator->fails()) {
@@ -117,17 +118,18 @@ class OtrosProductosController extends Controller
 
         $nombre = trim($request->input('nombre'));
         $grupoVenta = strtoupper((string) $request->input('grupo_venta'));
+        $activo = $request->has('activo') ? (int) $request->boolean('activo') : 1;
         $productoId = DB::table('productos')->insertGetId([
             'nombre' => $nombre,
             'grupo_venta' => $grupoVenta,
-            'activo' => 1,
+            'activo' => $activo,
         ]);
 
         return response()->json([
             'id' => $productoId,
             'nombre' => $nombre,
             'grupo_venta' => $grupoVenta,
-            'activo' => 1,
+            'activo' => $activo,
         ], 201);
     }
 

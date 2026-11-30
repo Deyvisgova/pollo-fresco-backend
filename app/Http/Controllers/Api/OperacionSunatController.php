@@ -19,6 +19,12 @@ class OperacionSunatController extends Controller
         return response()->json($this->facturacion->listarResumenes());
     }
 
+    public function resumenesPendientes(Request $request)
+    {
+        $this->autorizar($request);
+        return response()->json($this->facturacion->listarBoletasPendientesPorFecha());
+    }
+
     public function enviarResumen(Request $request)
     {
         $this->autorizar($request);

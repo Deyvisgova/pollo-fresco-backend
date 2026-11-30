@@ -188,6 +188,27 @@ class FacturacionElectronicaService
         }
     }
 
+    public function listarBoletasPendientesPorFecha(): array
+    {
+        return DB::table('ventas')
+            ->selectRaw('DATE(fecha_emision) AS fecha_documentos')
+            ->selectRaw('COUNT(*) AS cantidad_boletas')
+            ->selectRaw('COALESCE(SUM(total), 0) AS monto_total')
+            ->where('codigo_tipo_comprobante', '03')
+            ->whereIn('estado_sunat', ['NO_ENVIADO', 'ERROR_ENVIO', 'XML_GENERADO'])
+            ->whereDate('fecha_emision', '<=', now()->toDateString())
+            ->groupByRaw('DATE(fecha_emision)')
+            ->orderByRaw('DATE(fecha_emision) ASC')
+            ->get()
+            ->map(static fn ($pendiente) => [
+                'fecha_documentos' => $pendiente->fecha_documentos,
+                'cantidad_boletas' => (int) $pendiente->cantidad_boletas,
+                'monto_total' => (float) $pendiente->monto_total,
+                'estado' => 'PENDIENTE',
+            ])
+            ->all();
+    }
+
     public function consultarResumen(int $resumenId): array
     {
         $resumen = DB::table('sunat_resumenes_diarios')->where('resumen_id', $resumenId)->first();

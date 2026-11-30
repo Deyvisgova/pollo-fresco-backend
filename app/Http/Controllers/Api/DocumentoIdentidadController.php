@@ -7,6 +7,7 @@ use App\Models\Cliente;
 use App\Models\Proveedor;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Validation\Rule;
+use Throwable;
 
 class DocumentoIdentidadController extends Controller
 {
@@ -36,14 +37,47 @@ class DocumentoIdentidadController extends Controller
             ], 503);
         }
 
-        $respuesta = Http::acceptJson()
-            ->timeout(12)
-            ->retry(2, 300)
-            ->get("https://apiperu.dev/api/{$tipo}/{$numero}", ['api_token' => $token]);
+        $respuesta = null;
+        $ultimoError = null;
+        $endpoints = [
+            "https://api.apiperu.dev/{$tipo}",
+            "https://apiperu.dev/api/{$tipo}",
+        ];
+
+        foreach ($endpoints as $endpoint) {
+            try {
+                $respuesta = Http::acceptJson()
+                    ->asJson()
+                    ->withToken($token)
+                    ->withOptions([
+                        'verify' => base_path('resources/certificates/cacert.pem'),
+                    ])
+                    ->timeout(12)
+                    ->retry(2, 300, throw: false)
+                    ->post($endpoint, [$tipo => $numero]);
+                break;
+            } catch (Throwable $error) {
+                $ultimoError = $error;
+            }
+        }
+
+        if (! $respuesta) {
+            $detalleLocal = config('app.debug') && $ultimoError
+                ? ' Detalle: '.$ultimoError->getMessage()
+                : '';
+
+            return response()->json([
+                'message' => 'No se pudo conectar con el servicio de consulta. Revisa la conexión o el DNS del servidor.'.$detalleLocal,
+            ], 503);
+        }
 
         if (! $respuesta->successful()) {
+            $mensajeApi = $respuesta->json('message');
+
             return response()->json([
-                'message' => 'No se pudo consultar el documento. Verifica el número e inténtalo nuevamente.',
+                'message' => is_string($mensajeApi) && $mensajeApi !== ''
+                    ? $mensajeApi
+                    : 'No se pudo consultar el documento. Verifica el número e inténtalo nuevamente.',
             ], $respuesta->status() >= 500 ? 503 : 422);
         }
 

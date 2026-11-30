@@ -29,7 +29,9 @@ class Proveedor extends Model
         'ruc',
         'nombre_empresa',
         'direccion',
+        'direccion_fiscal',
         'telefono',
+        'activo',
     ];
 
     /**
@@ -40,5 +42,6 @@ class Proveedor extends Model
     protected $casts = [
         'creado_en' => 'datetime',
         'actualizado_en' => 'datetime',
+        'activo' => 'boolean',
     ];
 }

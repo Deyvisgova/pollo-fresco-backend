@@ -263,6 +263,7 @@ class VentaController extends Controller
             'moneda' => ['required', 'in:PEN'],
             'forma_pago' => ['required', 'in:Contado'],
             'metodo_pago' => ['required', 'in:efectivo,tarjeta,transferencia,plin,yape,otro'],
+            'referencia_pago' => ['nullable', 'string', 'max:80', 'required_unless:metodo_pago,efectivo'],
             'pedido_id' => ['nullable', 'integer', 'exists:pedidos,pedido_id'],
             'cliente_tipo_documento' => ['nullable', 'in:ruc,dni'],
             'cliente_documento' => ['nullable', 'string', 'max:20'],
@@ -385,6 +386,7 @@ class VentaController extends Controller
                 'moneda' => $request->input('moneda'),
                 'forma_pago' => $request->input('forma_pago'),
                 'metodo_pago' => $request->input('metodo_pago'),
+                'referencia_pago' => $request->input('referencia_pago'),
                 'cliente_tipo_documento' => $request->input('cliente_tipo_documento'),
                 'cliente_documento' => $request->input('cliente_documento'),
                 'cliente_nombre' => $request->input('cliente_nombre'),
@@ -798,6 +800,7 @@ class VentaController extends Controller
                 $table->string('moneda', 10)->default('PEN');
                 $table->string('forma_pago', 40)->default('Contado');
                 $table->string('metodo_pago', 30)->default('efectivo');
+                $table->string('referencia_pago', 80)->nullable();
                 $table->string('cliente_tipo_documento', 10)->nullable();
                 $table->string('cliente_documento', 20)->nullable();
                 $table->string('cliente_nombre', 150)->nullable();
@@ -843,6 +846,7 @@ class VentaController extends Controller
         $columnas = [
             'pedido_id' => fn (Blueprint $table) => $table->unsignedBigInteger('pedido_id')->nullable()->after('usuario_id'),
             'metodo_pago' => fn (Blueprint $table) => $table->string('metodo_pago', 30)->default('efectivo')->after('forma_pago'),
+            'referencia_pago' => fn (Blueprint $table) => $table->string('referencia_pago', 80)->nullable()->after('metodo_pago'),
             'cliente_tipo_documento' => fn (Blueprint $table) => $table->string('cliente_tipo_documento', 10)->nullable()->after('metodo_pago'),
             'cliente_documento' => fn (Blueprint $table) => $table->string('cliente_documento', 20)->nullable()->after('cliente_tipo_documento'),
             'cliente_nombre' => fn (Blueprint $table) => $table->string('cliente_nombre', 150)->nullable()->after('cliente_documento'),
