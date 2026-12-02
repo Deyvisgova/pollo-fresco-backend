@@ -159,7 +159,10 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
         Route::post('cms/ofertas', [CmsPaginaPublicaController::class, 'guardarOferta']);
         Route::put('cms/ofertas/{id}', [CmsPaginaPublicaController::class, 'guardarOferta'])->whereNumber('id');
         Route::delete('cms/ofertas/{id}', [CmsPaginaPublicaController::class, 'eliminarOferta'])->whereNumber('id');
-        Route::put('cms/productos/{productoId}', [CmsPaginaPublicaController::class, 'guardarProductoPublico'])->whereNumber('productoId');
+        Route::get('cms/catalogo-publico', [CmsPaginaPublicaController::class, 'listarProductosCatalogo']);
+        Route::post('cms/catalogo-publico', [CmsPaginaPublicaController::class, 'guardarProductoCatalogo']);
+        Route::put('cms/catalogo-publico/{id}', [CmsPaginaPublicaController::class, 'guardarProductoCatalogo'])->whereNumber('id');
+        Route::delete('cms/catalogo-publico/{id}', [CmsPaginaPublicaController::class, 'eliminarProductoCatalogo'])->whereNumber('id');
 
         Route::get('ventas', [VentaController::class, 'index']);
         Route::post('ventas/{ventaId}/nota-credito', [VentaController::class, 'crearNotaCredito']);

@@ -147,17 +147,22 @@ class PaginaPublicaController extends Controller
 
     private function productosPublicos(): array
     {
-        if (! Schema::hasTable('cms_productos_publicos')) {
+        if (! Schema::hasTable('cms_catalogo_publico')) {
             return [];
         }
 
-        return DB::table('cms_productos_publicos as cp')
-            ->join('productos as p', 'p.producto_id', '=', 'cp.producto_id')
-            ->leftJoin('cms_multimedia as m', 'm.cms_multimedia_id', '=', 'cp.cms_multimedia_id')
-            ->where('cp.visible', true)->where('p.activo', true)
-            ->orderBy('cp.orden')->select('cp.*', 'p.nombre', 'p.grupo_venta', 'm.cms_multimedia_id as imagen_id')
+        return DB::table('cms_catalogo_publico as cp')
+            ->leftJoin('cms_multimedia as m', function ($join) {
+                $join->on('m.cms_multimedia_id', '=', 'cp.cms_multimedia_id')->whereNull('m.deleted_at');
+            })
+            ->where('cp.visible', true)
+            ->orderBy('cp.orden')->orderBy('cp.cms_catalogo_publico_id')
+            ->select('cp.*', 'm.cms_multimedia_id as imagen_id')
             ->get()->map(function ($producto) {
                 $fila = (array) $producto;
+                $fila['visible'] = (bool) $producto->visible;
+                $fila['orden'] = (int) $producto->orden;
+                $fila['precio_referencia'] = $producto->precio_referencia !== null ? (float) $producto->precio_referencia : null;
                 $fila['imagen_url'] = $producto->imagen_id ? url('/api/pagina-publica/multimedia/' . $producto->imagen_id) : null;
                 return $fila;
             })->all();

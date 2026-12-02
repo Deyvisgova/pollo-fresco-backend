@@ -29,8 +29,66 @@ class CmsPaginaPublicaController extends Controller
             'multimedia' => $this->multimedia(),
             'ofertas' => $this->ofertas(),
             'productos' => DB::table('productos')->orderBy('grupo_venta')->orderBy('nombre')->get(),
-            'productos_publicos' => DB::table('cms_productos_publicos')->orderBy('orden')->get(),
+            'catalogo_publico' => $this->catalogoPublico(),
         ]);
+    }
+
+    public function listarProductosCatalogo()
+    {
+        return response()->json($this->catalogoPublico());
+    }
+
+    public function guardarProductoCatalogo(Request $request, ?int $id = null)
+    {
+        $datos = $request->validate([
+            'nombre' => ['required', 'string', 'min:2', 'max:150'],
+            'categoria' => ['required', 'string', 'min:1', 'max:80'],
+            'precio_referencia' => ['nullable', 'numeric', 'min:0'],
+            'descripcion' => ['nullable', 'string', 'max:1000'],
+            'cms_multimedia_id' => ['nullable', 'integer'],
+            'visible' => ['required', 'boolean'],
+            'orden' => ['required', 'integer', 'min:0'],
+        ]);
+
+        $datos['nombre'] = trim($datos['nombre']);
+        $datos['categoria'] = trim($datos['categoria']);
+        abort_if(mb_strlen($datos['nombre']) < 2, 422, 'El nombre debe tener al menos 2 caracteres.');
+        abort_if($datos['categoria'] === '', 422, 'Escribe una categoría.');
+
+        if (! empty($datos['cms_multimedia_id'])) {
+            $imagenValida = DB::table('cms_multimedia')
+                ->where('cms_multimedia_id', $datos['cms_multimedia_id'])
+                ->where('tipo', 'imagen')
+                ->where('categoria', 'productos')
+                ->whereNull('deleted_at')
+                ->exists();
+            abort_unless($imagenValida, 422, 'La foto debe subirse desde la ficha del producto.');
+        }
+
+        if ($id !== null) {
+            abort_unless(DB::table('cms_catalogo_publico')->where('cms_catalogo_publico_id', $id)->exists(), 404, 'Producto público no encontrado.');
+        }
+
+        $datos['updated_at'] = now();
+        if ($id === null) {
+            $datos['created_at'] = now();
+            $id = DB::table('cms_catalogo_publico')->insertGetId($datos);
+        } else {
+            DB::table('cms_catalogo_publico')->where('cms_catalogo_publico_id', $id)->update($datos);
+        }
+
+        return response()->json([
+            'message' => 'Producto del catálogo público guardado.',
+            'producto' => $this->catalogoPublicoPorId($id),
+        ], $request->isMethod('post') ? 201 : 200);
+    }
+
+    public function eliminarProductoCatalogo(int $id)
+    {
+        $eliminados = DB::table('cms_catalogo_publico')->where('cms_catalogo_publico_id', $id)->delete();
+        abort_unless($eliminados, 404, 'Producto público no encontrado.');
+
+        return response()->json(['message' => 'Producto retirado del catálogo público.']);
     }
 
     public function guardarBorrador(Request $request, PaginaPublicaController $pagina)
@@ -183,7 +241,10 @@ class CmsPaginaPublicaController extends Controller
 
         $desvinculados = DB::transaction(function () use ($id) {
             $ofertas = DB::table('cms_ofertas')->where('cms_multimedia_id', $id)->update(['cms_multimedia_id' => null, 'updated_at' => now()]);
-            $productos = DB::table('cms_productos_publicos')->where('cms_multimedia_id', $id)->update(['cms_multimedia_id' => null, 'updated_at' => now()]);
+            $productos = Schema::hasTable('cms_productos_publicos')
+                ? DB::table('cms_productos_publicos')->where('cms_multimedia_id', $id)->update(['cms_multimedia_id' => null, 'updated_at' => now()])
+                : 0;
+            $catalogo = DB::table('cms_catalogo_publico')->where('cms_multimedia_id', $id)->update(['cms_multimedia_id' => null, 'updated_at' => now()]);
             $contenidos = 0;
             $fragmento = '/api/pagina-publica/multimedia/' . $id;
 
@@ -210,7 +271,7 @@ class CmsPaginaPublicaController extends Controller
             });
 
             DB::table('cms_multimedia')->where('cms_multimedia_id', $id)->update(['deleted_at' => now(), 'updated_at' => now()]);
-            return $ofertas + $productos + $contenidos;
+            return $ofertas + $productos + $catalogo + $contenidos;
         });
         File::deleteDirectory(Storage::disk('local')->path('cms-variants/' . $id));
         return response()->json(['message' => 'Archivo retirado de la biblioteca.', 'desvinculados' => $desvinculados]);
@@ -243,19 +304,6 @@ class CmsPaginaPublicaController extends Controller
     {
         DB::table('cms_ofertas')->where('cms_oferta_id', $id)->delete();
         return response()->json(['message' => 'Oferta eliminada.']);
-    }
-
-    public function guardarProductoPublico(Request $request, int $productoId)
-    {
-        $datos = $request->validate([
-            'titulo_publico' => ['nullable', 'string', 'max:150'], 'descripcion' => ['nullable', 'string', 'max:1000'],
-            'precio_referencia' => ['nullable', 'numeric', 'min:0'], 'cms_multimedia_id' => ['nullable', 'integer', 'exists:cms_multimedia,cms_multimedia_id'],
-            'visible' => ['required', 'boolean'], 'orden' => ['nullable', 'integer', 'min:0'],
-        ]);
-        abort_unless(DB::table('productos')->where('producto_id', $productoId)->exists(), 404);
-        $datos['updated_at'] = now();
-        DB::table('cms_productos_publicos')->updateOrInsert(['producto_id' => $productoId], array_merge($datos, ['created_at' => now()]));
-        return response()->json(['message' => 'Presentacion publica del producto guardada.']);
     }
 
     private function limpiarBannersAntiguos(array $contenido): array
@@ -351,6 +399,43 @@ class CmsPaginaPublicaController extends Controller
     private function multimedia(): array
     {
         return DB::table('cms_multimedia')->whereNull('deleted_at')->orderByDesc('cms_multimedia_id')->get()->map(fn ($fila) => array_merge((array) $fila, ['url' => url('/api/pagina-publica/multimedia/' . $fila->cms_multimedia_id)]))->all();
+    }
+
+    private function catalogoPublico(): array
+    {
+        return DB::table('cms_catalogo_publico as cp')
+            ->leftJoin('cms_multimedia as m', function ($join) {
+                $join->on('m.cms_multimedia_id', '=', 'cp.cms_multimedia_id')->whereNull('m.deleted_at');
+            })
+            ->orderBy('cp.orden')->orderBy('cp.cms_catalogo_publico_id')
+            ->select('cp.*', 'm.cms_multimedia_id as imagen_id')
+            ->get()->map(function ($producto) {
+                $fila = (array) $producto;
+                $fila['visible'] = (bool) $producto->visible;
+                $fila['orden'] = (int) $producto->orden;
+                $fila['precio_referencia'] = $producto->precio_referencia !== null ? (float) $producto->precio_referencia : null;
+                $fila['imagen_url'] = $producto->imagen_id ? url('/api/pagina-publica/multimedia/' . $producto->imagen_id) : null;
+                return $fila;
+            })->all();
+    }
+
+    private function catalogoPublicoPorId(int $id): array
+    {
+        $producto = DB::table('cms_catalogo_publico as cp')
+            ->leftJoin('cms_multimedia as m', function ($join) {
+                $join->on('m.cms_multimedia_id', '=', 'cp.cms_multimedia_id')->whereNull('m.deleted_at');
+            })
+            ->where('cp.cms_catalogo_publico_id', $id)
+            ->select('cp.*', 'm.cms_multimedia_id as imagen_id')
+            ->first();
+
+        abort_unless($producto, 404, 'Producto público no encontrado.');
+        $fila = (array) $producto;
+        $fila['visible'] = (bool) $producto->visible;
+        $fila['orden'] = (int) $producto->orden;
+        $fila['precio_referencia'] = $producto->precio_referencia !== null ? (float) $producto->precio_referencia : null;
+        $fila['imagen_url'] = $producto->imagen_id ? url('/api/pagina-publica/multimedia/' . $producto->imagen_id) : null;
+        return $fila;
     }
     private function multimediaPorId(int $id): array { $fila = DB::table('cms_multimedia')->where('cms_multimedia_id', $id)->first(); return array_merge((array) $fila, ['url' => url('/api/pagina-publica/multimedia/' . $id)]); }
     private function ofertas(): array { return DB::table('cms_ofertas')->orderBy('orden')->orderByDesc('cms_oferta_id')->get()->all(); }

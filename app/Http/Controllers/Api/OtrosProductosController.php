@@ -108,7 +108,7 @@ class OtrosProductosController extends Controller
     {
         $validator = Validator::make($request->all(), [
             'nombre' => ['required', 'string', 'max:80'],
-            'grupo_venta' => ['required', 'in:HUEVOS,CONGELADO,OTROS'],
+            'grupo_venta' => ['required', 'in:POLLO_GALLINA,HUEVOS,CONGELADO,OTROS'],
             'activo' => ['nullable', 'boolean'],
         ]);
 
@@ -137,7 +137,7 @@ class OtrosProductosController extends Controller
     {
         $validator = Validator::make($request->all(), [
             'nombre' => ['required', 'string', 'max:80'],
-            'grupo_venta' => ['required', 'in:HUEVOS,CONGELADO,OTROS'],
+            'grupo_venta' => ['required', 'in:POLLO_GALLINA,HUEVOS,CONGELADO,OTROS'],
             'activo' => ['nullable', 'boolean'],
         ]);
 
