@@ -15,10 +15,17 @@ class PaginaPublicaController extends Controller
         if (Schema::hasTable('cms_contenidos')) {
             $registro = DB::table('cms_contenidos')->where('clave', 'pagina_publica')->first();
             if ($registro?->contenido_publicado) {
-                $contenido = array_merge($contenido, json_decode($registro->contenido_publicado, true) ?: []);
+                $contenido = array_replace_recursive($contenido, json_decode($registro->contenido_publicado, true) ?: []);
             }
             $contenido['ofertas'] = $this->ofertasPublicas();
             $contenido['productos_catalogo'] = $this->productosPublicos();
+        }
+
+        foreach (['nosotros', 'productos', 'ofertas', 'clientes', 'contacto'] as $pagina) {
+            $campo = 'banner_' . $pagina . '_url';
+            if (str_starts_with((string) ($contenido[$campo] ?? ''), 'assets/images/banners-paginas/')) {
+                $contenido[$campo] = '';
+            }
         }
 
         return response()->json($contenido);
@@ -28,16 +35,60 @@ class PaginaPublicaController extends Controller
     {
         $base = [
             'titulo_portada' => 'Pollo fresco, directo del mercado a tu cocina',
+            'imagen_inicio_url' => '',
             'descripcion_portada' => 'Seleccionamos cada producto para asegurar calidad, sabor y atencion confiable para familias y negocios.',
+            'inicio_bloques' => [
+                'confianza' => [
+                    ['titulo' => 'Atención diaria', 'detalle' => 'Lunes a Domingo'],
+                    ['titulo' => 'Selección cuidada', 'detalle' => 'Productos revisados'],
+                    ['titulo' => 'Entrega coordinada', 'detalle' => 'Hogar y negocio'],
+                    ['titulo' => 'Respuesta directa', 'detalle' => 'Consulta por WhatsApp'],
+                ],
+                'presentacion' => [
+                    'etiqueta' => 'Comprar bien empieza aquí',
+                    'texto_apoyo' => 'Te ayudamos a elegir la presentación y cantidad adecuada, con información clara antes de confirmar tu pedido.',
+                    'nota_superior' => 'Compra con confianza',
+                    'nota_principal' => 'Atención clara y cercana',
+                ],
+                'catalogo' => [
+                    'etiqueta' => 'Nuestro catálogo',
+                    'titulo' => 'Tres líneas, una compra más simple',
+                    'descripcion' => 'Encuentra rápidamente lo que necesitas y consulta la disponibilidad del día.',
+                    'lineas' => [
+                        ['etiqueta' => '01 / Frescos', 'titulo' => 'Pollo y gallina', 'descripcion' => 'Cortes y presentaciones para la cocina diaria o el abastecimiento de tu negocio.'],
+                        ['etiqueta' => '02 / Prácticos', 'titulo' => 'Congelados', 'descripcion' => 'Opciones seleccionadas y listas para organizar mejor cada preparación.'],
+                        ['etiqueta' => '03 / Esenciales', 'titulo' => 'Huevos', 'descripcion' => 'Presentaciones para hogares, tiendas y negocios según tu necesidad.'],
+                    ],
+                ],
+                'proceso' => [
+                    'etiqueta' => 'A tu ritmo', 'titulo' => 'Menos vueltas. Más claridad.',
+                    'descripcion' => 'Pregunta, elige y coordina. Nuestro proceso está pensado para que sepas qué sigue en cada momento.',
+                    'pasos' => [
+                        ['titulo' => 'Explora', 'descripcion' => 'Revisa las líneas disponibles sin perderte entre opciones.'],
+                        ['titulo' => 'Confirma', 'descripcion' => 'Consulta precio, cantidad y presentación por un canal directo.'],
+                        ['titulo' => 'Coordina', 'descripcion' => 'Define el recojo o la entrega de manera sencilla.'],
+                    ],
+                ],
+                'razones' => [
+                    'etiqueta' => 'Servicio que acompaña', 'titulo' => 'Lo importante no es solo qué compras, sino cómo te atendemos.',
+                    'items' => [
+                        ['titulo' => 'Selección diaria', 'descripcion' => 'Cuidamos la presentación de los productos antes de preparar tu pedido.'],
+                        ['titulo' => 'Cantidades claras', 'descripcion' => 'Coordinamos contigo la presentación adecuada para evitar confusiones.'],
+                        ['titulo' => 'Atención cercana', 'descripcion' => 'Resolvemos tus dudas antes de que tomes una decisión.'],
+                    ],
+                ],
+                'cierre' => ['etiqueta' => '¿Listo para elegir?', 'titulo' => 'Tu próximo pedido empieza con un mensaje.'],
+            ],
             'slides' => [
                 ['titulo' => 'Pollo entero', 'resumen' => 'Frescura diaria lista para tu cocina.', 'detalle' => 'Seleccionado y preparado para hogares y negocios.', 'imagen_url' => 'assets/images/carusel/carousel-2.svg'],
                 ['titulo' => 'Cortes premium', 'resumen' => 'Cortes limpios y listos para preparar.', 'detalle' => 'Atencion cuidadosa y presentaciones para cada necesidad.', 'imagen_url' => 'assets/images/carusel/carousel-1.svg'],
                 ['titulo' => 'Atencion mayorista', 'resumen' => 'Abastecimiento coordinado para tu negocio.', 'detalle' => 'Pedidos y entregas planificadas con puntualidad.', 'imagen_url' => 'assets/images/carusel/carousel-3.svg'],
             ],
-            'banner_nosotros_url' => 'assets/images/banners-paginas/nosotros.svg',
-            'banner_productos_url' => 'assets/images/banners-paginas/productos.svg',
-            'banner_clientes_url' => 'assets/images/banners-paginas/clientes.svg',
-            'banner_contacto_url' => 'assets/images/banners-paginas/contacto.svg',
+            'banner_nosotros_url' => '',
+            'banner_productos_url' => '',
+            'banner_ofertas_url' => '',
+            'banner_clientes_url' => '',
+            'banner_contacto_url' => '',
             'titulo_nosotros' => 'Tradicion de Pollo Fresco en el mercado Ayaymama',
             'descripcion_nosotros' => 'Somos un equipo familiar que abastece hogares, restaurantes y pollerias con productos frescos y atencion cercana.',
             'mision' => 'Ofrecer productos de confianza con atencion cercana y precios transparentes.',
@@ -54,6 +105,10 @@ class PaginaPublicaController extends Controller
                 ['autor' => 'Polleria Don Lucho', 'texto' => 'Siempre encuentro productos frescos y el pedido llega puntual.'],
                 ['autor' => 'Restaurante La Parra', 'texto' => 'Buena atencion y precios claros, ideal para mi negocio.'],
                 ['autor' => 'Familia Ramos', 'texto' => 'Compramos cada semana y recibimos una excelente atencion.'],
+            ],
+            'logos_clientes' => [
+                ['nombre' => 'Polleria Don Lucho', 'imagen_url' => '', 'enlace' => ''],
+                ['nombre' => 'Restaurante La Parra', 'imagen_url' => '', 'enlace' => ''],
             ],
             'direccion' => 'Mercado Ayaymama - Pollo Fresco',
             'horario' => 'Lunes a Domingo 6:00 - 19:00',

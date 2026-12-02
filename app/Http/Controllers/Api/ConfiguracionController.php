@@ -41,7 +41,7 @@ class ConfiguracionController extends Controller
     public function subirLogo(Request $request)
     {
         $validated = $request->validate([
-            'logo' => ['required', 'image', 'mimes:jpg,jpeg,png,webp', 'max:2048', 'dimensions:min_width=64,min_height=64,max_width=4000,max_height=4000'],
+            'logo' => ['required', 'image', 'mimes:jpg,jpeg,png,webp,avif', 'max:4096', 'dimensions:min_width=64,min_height=64,max_width=6000,max_height=6000'],
         ]);
 
         $archivoLogo = $validated['logo'];
@@ -67,8 +67,22 @@ class ConfiguracionController extends Controller
         }
 
         $destino = $rutaLogoPublica . DIRECTORY_SEPARATOR . $nombreArchivo;
-        $guardado = imagewebp($imagen, $destino, 82);
+        $lienzo = imagecreatetruecolor(512, 512);
+        imagealphablending($lienzo, false);
+        imagesavealpha($lienzo, true);
+        $transparente = imagecolorallocatealpha($lienzo, 0, 0, 0, 127);
+        imagefilledrectangle($lienzo, 0, 0, 512, 512, $transparente);
+        $ancho = imagesx($imagen);
+        $alto = imagesy($imagen);
+        $escala = min(464 / $ancho, 464 / $alto);
+        $anchoFinal = max(1, (int) round($ancho * $escala));
+        $altoFinal = max(1, (int) round($alto * $escala));
+        $x = (int) floor((512 - $anchoFinal) / 2);
+        $y = (int) floor((512 - $altoFinal) / 2);
+        imagecopyresampled($lienzo, $imagen, $x, $y, 0, 0, $anchoFinal, $altoFinal, $ancho, $alto);
+        $guardado = imagewebp($lienzo, $destino, 82);
         imagedestroy($imagen);
+        imagedestroy($lienzo);
 
         if (! $guardado) {
             return response()->json(['message' => 'No se pudo guardar el logo.'], 500);
