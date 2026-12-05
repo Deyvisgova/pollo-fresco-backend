@@ -995,19 +995,26 @@ class OtrosProductosController extends Controller
             ->get();
 
         if ($consumos->isNotEmpty()) {
-            foreach ($consumos as $consumo) {
-                $detalle = DB::table('compras_lote_detalle')
-                    ->where('compra_lote_detalle_id', $consumo->compra_lote_detalle_id)
-                    ->lockForUpdate()
-                    ->first();
+            $cantidadesPorDetalle = $consumos
+                ->groupBy('compra_lote_detalle_id')
+                ->map(fn ($filasConsumo) => (float) $filasConsumo->sum('cantidad'));
+            $detalles = DB::table('compras_lote_detalle')
+                ->whereIn('compra_lote_detalle_id', $cantidadesPorDetalle->keys())
+                ->lockForUpdate()
+                ->get()
+                ->keyBy('compra_lote_detalle_id');
 
-                if ($detalle) {
-                    DB::table('compras_lote_detalle')
-                        ->where('compra_lote_detalle_id', $consumo->compra_lote_detalle_id)
-                        ->update([
-                            'cantidad' => round((float) $detalle->cantidad + (float) $consumo->cantidad, 4),
-                        ]);
+            foreach ($cantidadesPorDetalle as $detalleId => $cantidad) {
+                $detalle = $detalles->get($detalleId);
+                if (!$detalle) {
+                    continue;
                 }
+
+                DB::table('compras_lote_detalle')
+                    ->where('compra_lote_detalle_id', $detalleId)
+                    ->update([
+                        'cantidad' => round((float) $detalle->cantidad + $cantidad, 4),
+                    ]);
             }
 
             DB::table('otros_productos_venta_lotes_consumos')
@@ -1017,21 +1024,27 @@ class OtrosProductosController extends Controller
             return;
         }
 
-        foreach ($filas as $fila) {
-            if ($fila->compra_lote_detalle_id) {
-                $detalle = DB::table('compras_lote_detalle')
-                    ->where('compra_lote_detalle_id', $fila->compra_lote_detalle_id)
-                    ->lockForUpdate()
-                    ->first();
+        $cantidadesPorDetalle = collect($filas)
+            ->filter(fn ($fila) => !empty($fila->compra_lote_detalle_id))
+            ->groupBy('compra_lote_detalle_id')
+            ->map(fn ($filasDetalle) => (float) $filasDetalle->sum('cantidad'));
+        $detalles = DB::table('compras_lote_detalle')
+            ->whereIn('compra_lote_detalle_id', $cantidadesPorDetalle->keys())
+            ->lockForUpdate()
+            ->get()
+            ->keyBy('compra_lote_detalle_id');
 
-                if ($detalle) {
-                    DB::table('compras_lote_detalle')
-                        ->where('compra_lote_detalle_id', $fila->compra_lote_detalle_id)
-                        ->update([
-                            'cantidad' => round((float) $detalle->cantidad + (float) $fila->cantidad, 4),
-                        ]);
-                }
+        foreach ($cantidadesPorDetalle as $detalleId => $cantidad) {
+            $detalle = $detalles->get($detalleId);
+            if (!$detalle) {
+                continue;
             }
+
+            DB::table('compras_lote_detalle')
+                ->where('compra_lote_detalle_id', $detalleId)
+                ->update([
+                    'cantidad' => round((float) $detalle->cantidad + $cantidad, 4),
+                ]);
         }
     }
 

@@ -281,7 +281,12 @@ class AuthController extends Controller
 
     private function issueSessionPayload(User $user, string $role): array
     {
-        $user->revokeAccessTokens();
+        // Conserva las sesiones vigentes de otras pestañas o dispositivos.
+        // Solo se eliminan tokens que ya vencieron; el logout revoca el token actual.
+        $user->tokens()
+            ->whereNotNull('expires_at')
+            ->where('expires_at', '<', now())
+            ->delete();
         $token = $user->createToken(
             'api-token',
             ["role:{$role}"],
