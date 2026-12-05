@@ -116,7 +116,7 @@ class OtrosProductosController extends Controller
             return response()->json(['message' => 'Datos inválidos', 'errors' => $validator->errors()], 422);
         }
 
-        $nombre = trim($request->input('nombre'));
+        $nombre = mb_strtoupper(trim((string) $request->input('nombre')), 'UTF-8');
         $grupoVenta = strtoupper((string) $request->input('grupo_venta'));
         $activo = $request->has('activo') ? (int) $request->boolean('activo') : 1;
         $productoId = DB::table('productos')->insertGetId([
