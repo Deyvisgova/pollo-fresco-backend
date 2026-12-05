@@ -86,15 +86,16 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
     // Operaciones exclusivas del repartidor y del administrador.
     Route::middleware('role:admin,delivery')->group(function () {
         Route::get('pedidos-delivery/cobros-atrasados', [PedidoDeliveryController::class, 'cobrosAtrasadosDelivery']);
-        Route::get('cuentas-por-cobrar', [PedidoDeliveryController::class, 'cuentasPorCobrar']);
-        Route::post('cuentas-por-cobrar/clientes/{cliente}/pagos', [PedidoDeliveryController::class, 'registrarPagoCliente']);
         Route::post('pedidos-delivery/{pedido}/pagos', [PedidoDeliveryController::class, 'registrarPago']);
+        Route::patch('pedidos-delivery/{pedido}/pagos/{pago}/vuelto-entregado', [PedidoDeliveryController::class, 'confirmarVueltoEntregado']);
         Route::patch('pedidos-delivery/{pedido}/gestion', [PedidoDeliveryController::class, 'gestionarEstadoPago']);
         Route::post('pedidos-delivery/{pedido}/ubicacion-evidencia', [PedidoDeliveryController::class, 'actualizarUbicacionEvidencia']);
         Route::patch('pedidos-delivery/{pedido}/ubicacion-evidencia', [PedidoDeliveryController::class, 'actualizarUbicacionEvidencia']);
     });
 
     Route::middleware('role:admin')->group(function () {
+        Route::get('cuentas-por-cobrar', [PedidoDeliveryController::class, 'cuentasPorCobrar']);
+        Route::post('cuentas-por-cobrar/clientes/{cliente}/pagos', [PedidoDeliveryController::class, 'registrarPagoCliente']);
         Route::apiResource('usuarios', UsuariosController::class);
 
         Route::get('mantenimiento', [MantenimientoController::class, 'index']);

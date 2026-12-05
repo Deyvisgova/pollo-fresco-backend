@@ -8,7 +8,6 @@ use App\Models\Pedido;
 use App\Models\PedidoDetalle;
 use App\Models\PedidoPago;
 use Illuminate\Http\Request;
-use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Schema;
@@ -22,10 +21,6 @@ class PedidoDeliveryController extends Controller
      */
     public function index(Request $request)
     {
-        $this->asegurarColumnasPedidos();
-        $this->asegurarColumnasClientes();
-        $this->asegurarEstadosDelivery();
-
         $rolVista = $request->query('rol', 'vendedor');
         $usuario = $request->user();
 
@@ -40,9 +35,14 @@ class PedidoDeliveryController extends Controller
             ->orderByDesc('pedido_id');
 
         if ($rolVista === 'delivery') {
+            $hoy = now('America/Lima')->toDateString();
             $query
                 ->where('tipo_pedido', 'DELIVERY')
-                ->whereDate('fecha_hora_creacion', now('America/Lima')->toDateString());
+                ->where(function ($subquery) use ($hoy) {
+                    $subquery
+                        ->whereDate('fecha_hora_creacion', $hoy)
+                        ->orWhereIn('estado_id', [1, 5]);
+                });
 
             if ($this->usuarioEsDelivery($usuario)) {
                 $query->where(function ($subquery) use ($usuario) {
@@ -57,7 +57,7 @@ class PedidoDeliveryController extends Controller
                 ->whereDate('fecha_hora_creacion', now('America/Lima')->toDateString());
         }
 
-        $pedidos = $query->get()->map(fn (Pedido $pedido) => $this->anexarResumenPago($pedido));
+        $pedidos = $this->anexarResumenPagos($query->get());
 
         return response()->json($pedidos);
     }
@@ -67,10 +67,6 @@ class PedidoDeliveryController extends Controller
      */
     public function store(Request $request)
     {
-        $this->asegurarColumnasPedidos();
-        $this->asegurarColumnasClientes();
-        $this->asegurarEstadosDelivery();
-
         if ($this->usuarioEsDelivery($request->user())) {
             return response()->json(['message' => 'El rol delivery no puede registrar pedidos.'], 403);
         }
@@ -154,9 +150,6 @@ class PedidoDeliveryController extends Controller
      */
     public function gestionarEstadoPago(Request $request, Pedido $pedido)
     {
-        $this->asegurarColumnasPedidos();
-        $this->asegurarEstadosDelivery();
-
         $payload = $request->validate([
             'estado_id' => ['required', Rule::in([1, 2, 3, 5])],
             'motivo_cancelacion' => ['nullable', 'string', 'max:250', 'required_if:estado_id,3,5'],
@@ -167,6 +160,19 @@ class PedidoDeliveryController extends Controller
 
         if (($payload['estado_pago'] ?? '') === 'PARCIAL' && !isset($payload['pago_parcial'])) {
             return response()->json(['message' => 'Para registrar un pago a cuenta debes indicar el monto pagado.'], 422);
+        }
+
+        if (
+            in_array((int) $payload['estado_id'], [3, 5], true)
+            && (
+                $payload['estado_pago'] !== 'PENDIENTE'
+                || (float) ($payload['pago_parcial'] ?? 0) > 0
+                || (float) ($payload['monto_recibido'] ?? 0) > 0
+            )
+        ) {
+            return response()->json([
+                'message' => 'Un pedido cancelado o no entregado no puede registrar un pago en la misma operación.',
+            ], 422);
         }
 
         DB::transaction(function () use ($pedido, $payload, $request) {
@@ -251,8 +257,8 @@ class PedidoDeliveryController extends Controller
         DB::transaction(function () use ($pedido, $payload, $request) {
             $pedido = $this->bloquearPedidoParaGestion($pedido, $request->user());
 
-            if ((int) $pedido->estado_id === 3) {
-                abort(422, 'No se puede registrar pago en un pedido cancelado.');
+            if (in_array((int) $pedido->estado_id, [3, 5], true)) {
+                abort(422, 'No se puede registrar pago en un pedido cancelado o no entregado.');
             }
 
             $pagadoAntes = $this->montoPagadoPedido($pedido);
@@ -280,17 +286,41 @@ class PedidoDeliveryController extends Controller
     }
 
     /**
+     * Confirma en el backend que el vuelto de un pago ya fue entregado.
+     */
+    public function confirmarVueltoEntregado(Request $request, Pedido $pedido, PedidoPago $pago)
+    {
+        DB::transaction(function () use ($request, $pedido, $pago) {
+            $pedido = $this->bloquearPedidoParaGestion($pedido, $request->user());
+            $pago = PedidoPago::query()
+                ->whereKey($pago->getKey())
+                ->where('pedido_id', $pedido->pedido_id)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            abort_if((float) $pago->vuelto <= 0, 422, 'Este pago no tiene vuelto pendiente.');
+
+            if ($pago->vuelto_entregado_en === null) {
+                $pago->fill([
+                    'vuelto_entregado_en' => now(),
+                    'vuelto_entregado_por' => $request->user()->id,
+                ])->save();
+            }
+        });
+
+        return response()->json($this->anexarResumenPago($pedido->fresh(['cliente', 'detalles', 'pagos'])));
+    }
+
+    /**
      * Lista clientes con saldo pendiente para la pantalla de cuentas por cobrar.
      */
     public function cuentasPorCobrar()
     {
-        $this->asegurarColumnasPedidos();
-
         if ($this->usuarioEsDelivery(request()->user())) {
             return response()->json(['message' => 'El rol delivery no puede consultar cuentas por cobrar.'], 403);
         }
 
-        $pedidosPendientes = Pedido::query()
+        $pedidosBase = $this->anexarResumenPagos(Pedido::query()
             ->with(['cliente', 'detalles', 'pagos', 'delivery:usuario_id,nombres,apellidos', 'vendedor:usuario_id,nombres,apellidos'])
             ->where('estado_id', '<>', 3)
             ->where(function ($query) {
@@ -300,14 +330,24 @@ class PedidoDeliveryController extends Controller
             })
             ->orderBy('fecha_hora_creacion')
             ->orderBy('pedido_id')
-            ->get()
-            ->map(fn (Pedido $pedido) => $this->anexarResumenPago($pedido))
+            ->get());
+
+        $pedidosPendientes = $pedidosBase
             ->filter(fn (Pedido $pedido) => (float) $pedido->saldo_pendiente > 0)
             ->values();
 
+        $clientePorPedido = $pedidosBase->pluck('cliente_id', 'pedido_id');
+        $historialPorCliente = $this->historialPagos($pedidosBase)
+            ->groupBy(fn (array $pago) => $clientePorPedido->get($pago['pedido_id']));
+
         $cuentas = $pedidosPendientes
             ->groupBy('cliente_id')
-            ->map(fn ($pedidosCliente, $clienteId) => $this->construirCuentaCliente((int) $clienteId, $pedidosCliente))
+            ->map(fn ($pedidosCliente, $clienteId) => $this->construirCuentaCliente(
+                (int) $clienteId,
+                $pedidosCliente,
+                $pedidosBase->where('cliente_id', (int) $clienteId)->values(),
+                $historialPorCliente->get((int) $clienteId, collect())
+            ))
             ->sortByDesc('saldo_pendiente')
             ->values();
 
@@ -319,8 +359,6 @@ class PedidoDeliveryController extends Controller
      */
     public function cobrosAtrasadosDelivery(Request $request)
     {
-        $this->asegurarColumnasPedidos();
-
         $hoy = now('America/Lima')->toDateString();
 
         $query = Pedido::query()
@@ -337,17 +375,27 @@ class PedidoDeliveryController extends Controller
             });
         }
 
-        $pedidosPendientes = $query
+        $pedidosBase = $this->anexarResumenPagos($query
             ->orderBy('fecha_hora_creacion')
             ->orderBy('pedido_id')
-            ->get()
-            ->map(fn (Pedido $pedido) => $this->anexarResumenPago($pedido))
+            ->get());
+
+        $pedidosPendientes = $pedidosBase
             ->filter(fn (Pedido $pedido) => (float) $pedido->saldo_pendiente > 0)
             ->values();
 
+        $clientePorPedido = $pedidosBase->pluck('cliente_id', 'pedido_id');
+        $historialPorCliente = $this->historialPagos($pedidosBase)
+            ->groupBy(fn (array $pago) => $clientePorPedido->get($pago['pedido_id']));
+
         $cuentas = $pedidosPendientes
             ->groupBy('cliente_id')
-            ->map(fn ($pedidosCliente, $clienteId) => $this->construirCuentaCliente((int) $clienteId, $pedidosCliente))
+            ->map(fn ($pedidosCliente, $clienteId) => $this->construirCuentaCliente(
+                (int) $clienteId,
+                $pedidosCliente,
+                $pedidosBase->where('cliente_id', (int) $clienteId)->values(),
+                $historialPorCliente->get((int) $clienteId, collect())
+            ))
             ->sortByDesc('saldo_pendiente')
             ->values();
 
@@ -359,8 +407,6 @@ class PedidoDeliveryController extends Controller
      */
     public function registrarPagoCliente(Request $request, Cliente $cliente)
     {
-        $this->asegurarColumnasPedidos();
-
         if ($this->usuarioEsDelivery($request->user())) {
             return response()->json(['message' => 'El rol delivery no puede registrar pagos de cuenta corriente.'], 403);
         }
@@ -374,7 +420,7 @@ class PedidoDeliveryController extends Controller
         DB::transaction(function () use ($cliente, $montoRecibido, $request) {
             $restante = $montoRecibido;
 
-            $pedidos = Pedido::query()
+            $pedidos = $this->anexarResumenPagos(Pedido::query()
                 ->with(['pagos'])
                 ->where('cliente_id', $cliente->cliente_id)
                 ->where('estado_id', '<>', 3)
@@ -386,8 +432,7 @@ class PedidoDeliveryController extends Controller
                 ->orderBy('fecha_hora_creacion')
                 ->orderBy('pedido_id')
                 ->lockForUpdate()
-                ->get()
-                ->map(fn (Pedido $pedido) => $this->anexarResumenPago($pedido))
+                ->get())
                 ->filter(fn (Pedido $pedido) => (float) $pedido->saldo_pendiente > 0)
                 ->values();
 
@@ -420,12 +465,24 @@ class PedidoDeliveryController extends Controller
      */
     public function actualizarUbicacionEvidencia(Request $request, Pedido $pedido)
     {
-        $this->asegurarColumnasClientes();
-
         $payload = $request->validate([
-            'latitud' => ['nullable', 'numeric', 'between:-90,90'],
-            'longitud' => ['nullable', 'numeric', 'between:-180,180'],
-            'foto_frontis_url' => ['nullable', 'string', 'max:255'],
+            'latitud' => ['nullable', 'required_with:longitud', 'numeric', 'between:-90,90'],
+            'longitud' => ['nullable', 'required_with:latitud', 'numeric', 'between:-180,180'],
+            'foto_frontis_url' => [
+                'nullable',
+                'string',
+                'max:255',
+                function (string $attribute, mixed $value, \Closure $fail): void {
+                    $url = trim((string) $value);
+                    $esInterna = preg_match('#^/?api/frontis/[A-Za-z0-9._-]+$#', $url) === 1
+                        || preg_match('#^/?assets/images/(?:img-)?frontis/[A-Za-z0-9._-]+$#', $url) === 1;
+                    $esHttp = filter_var($url, FILTER_VALIDATE_URL)
+                        && in_array(strtolower((string) parse_url($url, PHP_URL_SCHEME)), ['http', 'https'], true);
+                    if ($url !== '' && !$esInterna && !$esHttp) {
+                        $fail('La URL de la foto del frontis no es válida.');
+                    }
+                },
+            ],
             'frontis_foto' => ['nullable', 'file', 'image', 'mimes:jpg,jpeg,png,webp', 'max:8192', 'dimensions:min_width=120,min_height=120,max_width=10000,max_height=10000'],
             'referencias' => ['nullable', 'string', 'max:250'],
         ]);
@@ -433,8 +490,6 @@ class PedidoDeliveryController extends Controller
         if ($request->hasFile('frontis_foto')) {
             $nombreArchivo = $this->guardarFrontisSeguro($request->file('frontis_foto'));
             $payload['foto_frontis_url'] = '/api/frontis/' . $nombreArchivo;
-        } else {
-            unset($payload['foto_frontis_url']);
         }
 
         DB::transaction(function () use ($pedido, $payload, $request) {
@@ -567,64 +622,65 @@ class PedidoDeliveryController extends Controller
 
     private function anexarResumenPago(Pedido $pedido): Pedido
     {
-        $total = (float) $pedido->total;
-        $pagado = min($total, $this->montoPagadoPedido($pedido));
-        $saldo = max(0, round($total - $pagado, 2));
-
-        $pedido->setAttribute('monto_pagado', round($pagado, 2));
-        $pedido->setAttribute('saldo_pendiente', $saldo);
-        $pedido->setAttribute('estado_pago_calculado', $saldo <= 0 ? 'COMPLETO' : ($pagado > 0 ? 'PARCIAL' : 'PENDIENTE'));
-        $pedido->setAttribute(
-            'comprobante',
-            Schema::hasTable('ventas') && Schema::hasColumn('ventas', 'pedido_id')
-                ? DB::table('ventas')
-                    ->select('comprobante_venta_id', 'tipo_comprobante', 'serie', 'numero', 'estado_sunat')
-                    ->where('pedido_id', $pedido->pedido_id)
-                    ->first()
-                : null
-        );
-
-        if ($pedido->relationLoaded('cliente') && $pedido->cliente) {
-            $pedido->setAttribute('latitud', $pedido->latitud ?? $pedido->cliente->latitud);
-            $pedido->setAttribute('longitud', $pedido->longitud ?? $pedido->cliente->longitud);
-            $pedido->setAttribute('foto_frontis_url', $pedido->foto_frontis_url ?? $pedido->cliente->foto_frontis_url);
-        }
-
-        return $pedido;
+        return $this->anexarResumenPagos(collect([$pedido]))->first();
     }
 
-    private function construirCuentaCliente(int $clienteId, $pedidosPendientes = null): array
+    private function anexarResumenPagos($pedidos)
     {
-        $cliente = Cliente::find($clienteId);
+        $pedidos = collect($pedidos)->values();
+        $comprobantes = collect();
 
-        $pedidosBase = Pedido::query()
-            ->with(['cliente', 'detalles', 'pagos', 'delivery:usuario_id,nombres,apellidos', 'vendedor:usuario_id,nombres,apellidos'])
-            ->where('cliente_id', $clienteId)
-            ->where('estado_id', '<>', 3)
-            ->where(function ($query) {
-                $query
-                    ->where('tipo_pedido', 'MESA')
-                    ->orWhere('estado_id', 2);
-            })
-            ->orderBy('fecha_hora_creacion')
-            ->orderBy('pedido_id')
-            ->get()
-            ->map(fn (Pedido $pedido) => $this->anexarResumenPago($pedido));
+        if (
+            $pedidos->isNotEmpty()
+            && Schema::hasTable('ventas')
+            && Schema::hasColumn('ventas', 'pedido_id')
+        ) {
+            $comprobantes = DB::table('ventas')
+                ->select('pedido_id', 'comprobante_venta_id', 'tipo_comprobante', 'serie', 'numero', 'estado_sunat')
+                ->whereIn('pedido_id', $pedidos->pluck('pedido_id'))
+                ->get()
+                ->keyBy('pedido_id');
+        }
 
-        $pendientes = collect($pedidosPendientes ?? $pedidosBase->filter(fn (Pedido $pedido) => (float) $pedido->saldo_pendiente > 0)->values())
-            ->values();
+        return $pedidos->map(function (Pedido $pedido) use ($comprobantes) {
+            $total = (float) $pedido->total;
+            $pagado = min($total, $this->montoPagadoPedido($pedido));
+            $saldo = max(0, round($total - $pagado, 2));
 
-        $historial = PedidoPago::query()
-            ->whereIn('pedido_id', $pedidosBase->pluck('pedido_id'))
+            $pedido->setAttribute('monto_pagado', round($pagado, 2));
+            $pedido->setAttribute('saldo_pendiente', $saldo);
+            $pedido->setAttribute('estado_pago_calculado', $saldo <= 0 ? 'COMPLETO' : ($pagado > 0 ? 'PARCIAL' : 'PENDIENTE'));
+            $pedido->setAttribute('comprobante', $comprobantes->get($pedido->pedido_id));
+
+            if ($pedido->relationLoaded('cliente') && $pedido->cliente) {
+                $pedido->setAttribute('latitud', $pedido->latitud ?? $pedido->cliente->latitud);
+                $pedido->setAttribute('longitud', $pedido->longitud ?? $pedido->cliente->longitud);
+                $pedido->setAttribute('foto_frontis_url', $pedido->foto_frontis_url ?? $pedido->cliente->foto_frontis_url);
+            }
+
+            return $pedido;
+        });
+    }
+
+    private function historialPagos($pedidosBase)
+    {
+        $pedidosPorId = collect($pedidosBase)->keyBy('pedido_id');
+
+        if ($pedidosPorId->isEmpty()) {
+            return collect();
+        }
+
+        return PedidoPago::query()
+            ->with('usuario:usuario_id,nombres,apellidos')
+            ->whereIn('pedido_id', $pedidosPorId->keys())
             ->where('estado_pago', '<>', 'PENDIENTE')
             ->orderByDesc('fecha_hora')
             ->orderByDesc('pedido_pago_id')
             ->get()
-            ->map(function (PedidoPago $pago) use ($pedidosBase) {
-                $pedido = $pedidosBase->firstWhere('pedido_id', $pago->pedido_id);
-                $usuario = DB::table('usuarios')->where('usuario_id', $pago->registrado_por)->first();
-                $nombreUsuario = $usuario
-                    ? trim((string) (($usuario->nombres ?? '') . ' ' . ($usuario->apellidos ?? '')))
+            ->map(function (PedidoPago $pago) use ($pedidosPorId) {
+                $pedido = $pedidosPorId->get($pago->pedido_id);
+                $nombreUsuario = $pago->usuario
+                    ? trim((string) (($pago->usuario->nombres ?? '') . ' ' . ($pago->usuario->apellidos ?? '')))
                     : null;
 
                 return [
@@ -640,6 +696,32 @@ class PedidoDeliveryController extends Controller
                 ];
             })
             ->values();
+    }
+
+    private function construirCuentaCliente(
+        int $clienteId,
+        $pedidosPendientes = null,
+        $pedidosBasePreCargados = null,
+        $historialPreCargado = null
+    ): array {
+        $pedidosBase = collect($pedidosBasePreCargados ?? $this->anexarResumenPagos(Pedido::query()
+            ->with(['cliente', 'detalles', 'pagos', 'delivery:usuario_id,nombres,apellidos', 'vendedor:usuario_id,nombres,apellidos'])
+            ->where('cliente_id', $clienteId)
+            ->where('estado_id', '<>', 3)
+            ->where(function ($query) {
+                $query
+                    ->where('tipo_pedido', 'MESA')
+                    ->orWhere('estado_id', 2);
+            })
+            ->orderBy('fecha_hora_creacion')
+            ->orderBy('pedido_id')
+            ->get()))
+            ->values();
+
+        $cliente = $pedidosBase->first()?->cliente ?? Cliente::find($clienteId);
+        $pendientes = collect($pedidosPendientes ?? $pedidosBase->filter(fn (Pedido $pedido) => (float) $pedido->saldo_pendiente > 0)->values())
+            ->values();
+        $historial = collect($historialPreCargado ?? $this->historialPagos($pedidosBase))->values();
 
         $total = round($pedidosBase->sum(fn (Pedido $pedido) => (float) $pedido->total), 2);
         $pagado = round($pedidosBase->sum(fn (Pedido $pedido) => (float) $pedido->monto_pagado), 2);
@@ -665,64 +747,6 @@ class PedidoDeliveryController extends Controller
         return round($pagos
             ->filter(fn (PedidoPago $pago) => $pago->estado_pago !== 'PENDIENTE')
             ->sum(fn (PedidoPago $pago) => (float) ($pago->pago_parcial ?? 0)), 2);
-    }
-
-    private function asegurarColumnasPedidos(): void
-    {
-        if (!Schema::hasTable('pedidos')) {
-            return;
-        }
-
-        $columnas = [
-            'tipo_pedido' => fn (Blueprint $table) => $table->string('tipo_pedido', 20)->default('DELIVERY')->after('estado_id'),
-            'mesa' => fn (Blueprint $table) => $table->string('mesa', 50)->nullable()->after('tipo_pedido'),
-        ];
-
-        foreach ($columnas as $columna => $callback) {
-            if (!Schema::hasColumn('pedidos', $columna)) {
-                Schema::table('pedidos', $callback);
-            }
-        }
-    }
-
-    private function asegurarColumnasClientes(): void
-    {
-        if (!Schema::hasTable('clientes')) {
-            return;
-        }
-
-        $columnas = [
-            'latitud' => fn (Blueprint $table) => $table->decimal('latitud', 10, 7)->nullable()->after('referencias'),
-            'longitud' => fn (Blueprint $table) => $table->decimal('longitud', 10, 7)->nullable()->after('latitud'),
-            'foto_frontis_url' => fn (Blueprint $table) => $table->string('foto_frontis_url', 255)->nullable()->after('longitud'),
-            'ubicacion_actualizada_por' => fn (Blueprint $table) => $table->unsignedInteger('ubicacion_actualizada_por')->nullable()->after('foto_frontis_url'),
-            'ubicacion_actualizada_en' => fn (Blueprint $table) => $table->dateTime('ubicacion_actualizada_en')->nullable()->after('ubicacion_actualizada_por'),
-        ];
-
-        foreach ($columnas as $columna => $callback) {
-            if (!Schema::hasColumn('clientes', $columna)) {
-                Schema::table('clientes', $callback);
-            }
-        }
-    }
-
-    private function asegurarEstadosDelivery(): void
-    {
-        if (!Schema::hasTable('pedido_estados')) {
-            return;
-        }
-
-        foreach ([
-            1 => 'PENDIENTE',
-            2 => 'ENTREGADO',
-            3 => 'CANCELADO',
-            5 => 'NO_ENTREGADO',
-        ] as $estadoId => $nombre) {
-            DB::table('pedido_estados')->updateOrInsert(
-                ['estado_id' => $estadoId],
-                ['nombre' => $nombre]
-            );
-        }
     }
 
     private function usuarioEsDelivery(?object $usuario): bool

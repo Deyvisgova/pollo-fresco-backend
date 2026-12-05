@@ -21,12 +21,15 @@ class PedidoPago extends Model
         'estado_pago',
         'pago_parcial',
         'vuelto',
+        'vuelto_entregado_en',
+        'vuelto_entregado_por',
     ];
 
     protected $casts = [
         'fecha_hora' => 'datetime',
         'pago_parcial' => 'decimal:2',
         'vuelto' => 'decimal:2',
+        'vuelto_entregado_en' => 'datetime',
     ];
 
     public function pedido(): BelongsTo
