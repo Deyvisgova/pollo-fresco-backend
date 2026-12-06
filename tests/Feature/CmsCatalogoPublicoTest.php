@@ -61,4 +61,30 @@ class CmsCatalogoPublicoTest extends TestCase
         $this->assertDatabaseMissing('cms_catalogo_publico', ['cms_catalogo_publico_id' => $id]);
         $this->assertFalse(Schema::hasColumn('cms_catalogo_publico', 'producto_id'));
     }
+
+    public function test_public_offer_uses_public_catalog_and_cms_does_not_expose_internal_products(): void
+    {
+        $this->withoutMiddleware();
+        $catalogoId = DB::table('cms_catalogo_publico')->insertGetId([
+            'nombre' => 'Piedras decorativas', 'categoria' => 'Decoración', 'precio_referencia' => 15,
+            'descripcion' => null, 'cms_multimedia_id' => null, 'visible' => true, 'orden' => 1,
+            'created_at' => now(), 'updated_at' => now(),
+        ]);
+
+        $this->postJson('/api/cms/ofertas', [
+            'cms_catalogo_publico_id' => $catalogoId, 'titulo' => 'Oferta de piedras',
+            'descripcion' => null, 'precio_normal' => 20, 'precio_promocional' => 15,
+            'cms_multimedia_id' => null, 'inicia_en' => null, 'finaliza_en' => null,
+            'activa' => true, 'orden' => 1,
+        ])->assertOk()->assertJsonPath('oferta.cms_catalogo_publico_id', $catalogoId);
+
+        $this->getJson('/api/cms/pagina-publica')
+            ->assertOk()
+            ->assertJsonMissingPath('productos')
+            ->assertJsonFragment(['nombre' => 'Piedras decorativas']);
+
+        $this->getJson('/api/pagina-publica')
+            ->assertOk()
+            ->assertJsonFragment(['titulo' => 'Oferta de piedras', 'cms_catalogo_publico_id' => $catalogoId]);
+    }
 }

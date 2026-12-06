@@ -4,7 +4,6 @@ namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
 use Carbon\Carbon;
-use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -34,7 +33,6 @@ class OtrosProductosController extends Controller
 
     public function lotesIndex(Request $request)
     {
-        $this->asegurarColumnasHuevos();
 
         $lotes = DB::table('compras_lote as cl')
             ->join('compras_lote_detalle as cld', 'cl.compra_lote_id', '=', 'cld.compra_lote_id')
@@ -71,7 +69,6 @@ class OtrosProductosController extends Controller
 
     public function productosIndex(Request $request)
     {
-        $this->asegurarColumnasHuevos();
 
         $termino = trim((string) $request->query('buscar', ''));
         $incluirInactivos = filter_var($request->query('incluir_inactivos', false), FILTER_VALIDATE_BOOLEAN);
@@ -189,7 +186,6 @@ class OtrosProductosController extends Controller
 
     public function lotesStore(Request $request)
     {
-        $this->asegurarColumnasHuevos();
 
         $validator = Validator::make($request->all(), [
             'producto_id' => ['required', 'integer', 'exists:productos,producto_id'],
@@ -307,7 +303,6 @@ class OtrosProductosController extends Controller
 
     public function lotesUpdate(Request $request, int $compraLoteId)
     {
-        $this->asegurarColumnasHuevos();
 
         $validator = Validator::make($request->all(), [
             'producto_id' => ['required', 'integer', 'exists:productos,producto_id'],
@@ -466,7 +461,6 @@ class OtrosProductosController extends Controller
 
     public function ventasDiariasEstado(Request $request)
     {
-        $this->asegurarColumnasHuevos();
 
         $validator = Validator::make($request->all(), [
             'fecha' => ['required', 'date'],
@@ -502,6 +496,7 @@ class OtrosProductosController extends Controller
             'opvd.cerrado_en',
             'p.nombre as producto_nombre',
             'p.grupo_venta',
+            DB::raw("COALESCE(NULLIF(u.name, ''), NULLIF(u.usuario, ''), u.email, 'Usuario') as usuario_nombre"),
         ];
 
         $columnasConOrigen = [
@@ -512,6 +507,7 @@ class OtrosProductosController extends Controller
 
         $filasQuery = DB::table('otros_productos_ventas_diarias as opvd')
             ->join('productos as p', 'p.producto_id', '=', 'opvd.producto_id')
+            ->leftJoin('users as u', 'u.id', '=', 'opvd.usuario_id')
             ->select($columnasConOrigen)
             ->whereDate('opvd.fecha_hora', $fecha);
 
@@ -573,14 +569,12 @@ class OtrosProductosController extends Controller
                 $totales = [
                     'huevos' => 0,
                     'congelados' => 0,
-                    'general' => 0,
                 ];
 
                 $items = [];
 
                 foreach ($rows as $row) {
                     $subtotal = (float) $row->total;
-                    $totales['general'] += $subtotal;
 
                     if ($row->grupo_venta === 'HUEVOS') {
                         $totales['huevos'] += $subtotal;
@@ -610,7 +604,6 @@ class OtrosProductosController extends Controller
                     'cerrado_en' => optional(collect($rows)->first())->cerrado_en,
                     'total_huevos' => $totales['huevos'],
                     'total_congelados' => $totales['congelados'],
-                    'total_general' => $totales['general'],
                     'items' => $items,
                 ];
             })
@@ -626,19 +619,21 @@ class OtrosProductosController extends Controller
 
     public function ventasDiariasGuardar(Request $request)
     {
-        $this->asegurarColumnasHuevos();
-
         $validator = Validator::make($request->all(), [
             'fecha' => ['required', 'date'],
             'filas' => ['array'],
+            'filas.*.venta_op_diaria_id' => ['nullable', 'integer'],
+            'filas.*.client_key' => ['nullable', 'string', 'max:80'],
             'filas.*.producto_id' => ['required', 'integer', 'exists:productos,producto_id'],
             'filas.*.cantidad' => ['required', 'numeric', 'min:0.01'],
             'filas.*.precio' => ['required', 'numeric', 'min:0'],
             'filas.*.presentacion_venta' => ['nullable', 'string', 'max:30'],
             'filas.*.cantidad_presentacion' => ['nullable', 'numeric', 'min:0.01'],
             'filas.*.fecha_hora' => ['nullable', 'date'],
-            'filas.*.pedido_id' => ['nullable', 'integer'],
-            'filas.*.origen' => ['nullable', 'string', 'max:20'],
+            'filas.*.pedido_id' => ['nullable', 'integer', 'exists:pedidos,pedido_id'],
+            'filas.*.origen' => ['nullable', 'in:MANUAL,PEDIDO_DELIVERY'],
+            'eliminar_ids' => ['array'],
+            'eliminar_ids.*' => ['integer'],
         ]);
 
         if ($validator->fails()) {
@@ -652,27 +647,12 @@ class OtrosProductosController extends Controller
 
         $fecha = $request->input('fecha');
         $filas = collect($request->input('filas', []));
-        $esVendedor = in_array($usuario->role, ['vendor', 'cashier'], true);
         $esAdministrador = $usuario->role === 'admin';
-        if ($esVendedor && Carbon::parse($fecha)->toDateString() !== now('America/Lima')->toDateString()) {
+        if (!$esAdministrador && Carbon::parse($fecha)->toDateString() !== now('America/Lima')->toDateString()) {
             return response()->json(['message' => 'El vendedor solo puede registrar ventas del dia actual.'], 403);
         }
         $tienePedidoId = Schema::hasColumn('otros_productos_ventas_diarias', 'pedido_id');
         $tieneOrigen = Schema::hasColumn('otros_productos_ventas_diarias', 'origen');
-
-        $consultaCierre = DB::table('otros_productos_ventas_diarias')
-            ->whereDate('fecha_hora', $fecha)
-            ->whereNotNull('cerrado_en');
-
-        if (!$esAdministrador) {
-            $consultaCierre->where('usuario_id', $usuario->usuario_id);
-        }
-
-        $hayCierre = $consultaCierre->exists();
-
-        if ($hayCierre) {
-            return response()->json(['message' => 'El día ya está cerrado. Reabre para editar.'], 409);
-        }
 
         $productosVenta = DB::table('productos')
             ->whereIn('producto_id', $filas->pluck('producto_id')->filter()->values())
@@ -680,84 +660,142 @@ class OtrosProductosController extends Controller
             ->keyBy('producto_id');
 
         try {
-            $filasNormalizadas = $filas->map(function ($fila) use ($productosVenta, $esVendedor) {
+            $filasNormalizadas = $filas->map(function ($fila) use ($productosVenta) {
                 $producto = $productosVenta[(int) $fila['producto_id']] ?? null;
-                if ($esVendedor) {
-                    $fila['pedido_id'] = null;
-                    $fila['origen'] = 'MANUAL';
-                }
                 return $this->normalizarFilaVentaDiaria($fila, $producto);
             });
         } catch (\InvalidArgumentException $e) {
             return response()->json(['message' => $e->getMessage()], 422);
         }
 
-        $totales = $this->calcularTotalesPorFilas($filasNormalizadas);
-
-        DB::beginTransaction();
-        try {
-            $filasAbiertas = DB::table('otros_productos_ventas_diarias')
-                ->whereDate('fecha_hora', $fecha)
-                ->whereNull('cerrado_en');
-
-            if (!$esAdministrador) {
-                $filasAbiertas->where('usuario_id', $usuario->usuario_id);
-            }
-
-            $filasAbiertas->delete();
-
-            foreach ($filasNormalizadas as $fila) {
-                $fechaHoraFila = isset($fila['fecha_hora']) && !empty($fila['fecha_hora'])
-                    ? Carbon::parse($fila['fecha_hora'])->format('Y-m-d H:i:s')
-                    : Carbon::parse($fecha)->format('Y-m-d H:i:s');
-
-                $datosFila = [
-                    'usuario_id' => $usuario->usuario_id,
-                    'producto_id' => (int) $fila['producto_id'],
-                    'compra_lote_detalle_id' => null,
-                    'cantidad' => (float) $fila['cantidad'],
-                    'precio' => (float) $fila['precio'],
-                    'fecha_hora' => $fechaHoraFila,
-                    'total' => (float) $fila['total'],
-                    'total_huevos' => $totales['huevos'],
-                    'total_congelados' => $totales['congelados'],
-                    'cerrado_en' => null,
-                    'creado_en' => now(),
-                ];
-
-                if ($tienePedidoId) {
-                    $datosFila['pedido_id'] = isset($fila['pedido_id']) ? (int) $fila['pedido_id'] : null;
-                }
-
-                if ($tieneOrigen) {
-                    $datosFila['origen'] = isset($fila['origen']) ? trim((string) $fila['origen']) : null;
-                }
-
-                if (Schema::hasColumn('otros_productos_ventas_diarias', 'presentacion_venta')) {
-                    $datosFila['presentacion_venta'] = $fila['presentacion_venta'] ?? null;
-                }
-                if (Schema::hasColumn('otros_productos_ventas_diarias', 'cantidad_presentacion')) {
-                    $datosFila['cantidad_presentacion'] = $fila['cantidad_presentacion'] ?? null;
-                }
-                if (Schema::hasColumn('otros_productos_ventas_diarias', 'factor_conversion')) {
-                    $datosFila['factor_conversion'] = $fila['factor_conversion'] ?? null;
-                }
-
-                DB::table('otros_productos_ventas_diarias')->insert($datosFila);
-            }
-
-            DB::commit();
-        } catch (\Throwable $e) {
-            DB::rollBack();
-            return response()->json(['message' => 'No se pudo guardar el borrador'], 500);
+        if (!$this->adquirirBloqueoVentasDiarias($fecha)) {
+            return response()->json(['message' => 'El registro está siendo actualizado. Intenta nuevamente.'], 423);
         }
 
-        return response()->json(['message' => 'Borrador guardado']);
+        try {
+            $resultado = DB::transaction(function () use ($request, $fecha, $filasNormalizadas, $usuario, $esAdministrador, $tienePedidoId, $tieneOrigen) {
+                $consultaCierre = DB::table('otros_productos_ventas_diarias')
+                    ->whereDate('fecha_hora', $fecha)
+                    ->whereNotNull('cerrado_en')
+                    ->lockForUpdate();
+                if (!$esAdministrador) {
+                    $consultaCierre->where('usuario_id', $usuario->usuario_id);
+                }
+                if ($consultaCierre->exists()) {
+                    throw new \DomainException('El día ya está cerrado. Reabre para editar.');
+                }
+
+                $idsEliminar = collect($request->input('eliminar_ids', []))->map(fn ($id) => (int) $id)->unique()->values();
+                if ($idsEliminar->isNotEmpty()) {
+                    $eliminar = DB::table('otros_productos_ventas_diarias')
+                        ->whereIn('venta_op_diaria_id', $idsEliminar)
+                        ->whereNull('cerrado_en');
+                    if (!$esAdministrador) {
+                        $eliminar->where('usuario_id', $usuario->usuario_id);
+                    }
+                    $eliminar->delete();
+                }
+
+                $totales = $this->calcularTotalesPorFilas($filasNormalizadas);
+                $guardadas = [];
+
+                foreach ($filasNormalizadas as $fila) {
+                    $ventaId = isset($fila['venta_op_diaria_id']) ? (int) $fila['venta_op_diaria_id'] : null;
+                    $existente = null;
+                    if ($ventaId) {
+                        $consultaExistente = DB::table('otros_productos_ventas_diarias')
+                            ->where('venta_op_diaria_id', $ventaId)
+                            ->whereNull('cerrado_en')
+                            ->lockForUpdate();
+                        if (!$esAdministrador) {
+                            $consultaExistente->where('usuario_id', $usuario->usuario_id);
+                        }
+                        $existente = $consultaExistente->first();
+                        if (!$existente) {
+                            throw new \DomainException('Una venta fue modificada o cerrada por otro usuario. Recarga la pantalla.');
+                        }
+                    }
+
+                    $fechaHoraFila = !empty($fila['fecha_hora'])
+                        ? Carbon::parse($fila['fecha_hora'])->format('Y-m-d H:i:s')
+                        : Carbon::parse($fecha)->format('Y-m-d H:i:s');
+                    if (Carbon::parse($fechaHoraFila)->toDateString() !== Carbon::parse($fecha)->toDateString()) {
+                        throw new \InvalidArgumentException('La fecha de una fila no coincide con el día del registro.');
+                    }
+
+                    $origen = strtoupper(trim((string) ($fila['origen'] ?? ($existente->origen ?? 'MANUAL'))));
+                    $origen = $origen === 'PEDIDO_DELIVERY' ? 'PEDIDO_DELIVERY' : 'MANUAL';
+                    $pedidoId = $origen === 'PEDIDO_DELIVERY' ? (int) ($fila['pedido_id'] ?? ($existente->pedido_id ?? 0)) : null;
+                    if ($origen === 'PEDIDO_DELIVERY') {
+                        $pedido = DB::table('pedidos')->where('pedido_id', $pedidoId);
+                        if (!$esAdministrador) {
+                            $pedido->where('vendedor_usuario_id', $usuario->usuario_id);
+                        }
+                        if (!$pedidoId || !$pedido->exists()) {
+                            throw new \DomainException('El pedido asociado no pertenece al usuario actual.');
+                        }
+                    }
+
+                    $datosFila = [
+                        'producto_id' => (int) $fila['producto_id'],
+                        'cantidad' => (float) $fila['cantidad'],
+                        'precio' => (float) $fila['precio'],
+                        'fecha_hora' => $fechaHoraFila,
+                        'total' => (float) $fila['total'],
+                        'total_huevos' => $totales['huevos'],
+                        'total_congelados' => $totales['congelados'],
+                    ];
+                    if ($tienePedidoId) {
+                        $datosFila['pedido_id'] = $pedidoId ?: null;
+                    }
+                    if ($tieneOrigen) {
+                        $datosFila['origen'] = $origen;
+                    }
+                    if (Schema::hasColumn('otros_productos_ventas_diarias', 'presentacion_venta')) {
+                        $datosFila['presentacion_venta'] = $fila['presentacion_venta'] ?? null;
+                    }
+                    if (Schema::hasColumn('otros_productos_ventas_diarias', 'cantidad_presentacion')) {
+                        $datosFila['cantidad_presentacion'] = $fila['cantidad_presentacion'] ?? null;
+                    }
+                    if (Schema::hasColumn('otros_productos_ventas_diarias', 'factor_conversion')) {
+                        $datosFila['factor_conversion'] = $fila['factor_conversion'] ?? null;
+                    }
+
+                    if ($existente) {
+                        DB::table('otros_productos_ventas_diarias')->where('venta_op_diaria_id', $ventaId)->update($datosFila);
+                    } else {
+                        $ventaId = DB::table('otros_productos_ventas_diarias')->insertGetId([
+                            ...$datosFila,
+                            'usuario_id' => $usuario->usuario_id,
+                            'compra_lote_detalle_id' => null,
+                            'cerrado_en' => null,
+                            'creado_en' => now(),
+                        ]);
+                    }
+
+                    $guardadas[] = [
+                        'client_key' => $fila['client_key'] ?? null,
+                        'venta_op_diaria_id' => $ventaId,
+                    ];
+                }
+
+                return $guardadas;
+            });
+        } catch (\DomainException $e) {
+            return response()->json(['message' => $e->getMessage()], 409);
+        } catch (\InvalidArgumentException $e) {
+            return response()->json(['message' => $e->getMessage()], 422);
+        } catch (\Throwable $e) {
+            return response()->json(['message' => 'No se pudo guardar el borrador'], 500);
+        } finally {
+            $this->liberarBloqueoVentasDiarias($fecha);
+        }
+
+        return response()->json(['message' => 'Borrador guardado', 'filas' => $resultado]);
     }
 
     public function ventasDiariasCerrar(Request $request)
     {
-        $this->asegurarColumnasHuevos();
 
         $validator = Validator::make($request->all(), [
             'fecha' => ['required', 'date'],
@@ -774,6 +812,12 @@ class OtrosProductosController extends Controller
 
         $fecha = $request->input('fecha');
         $esAdministrador = $usuario->role === 'admin';
+
+        if (!$this->adquirirBloqueoVentasDiarias($fecha)) {
+            return response()->json(['message' => 'El registro está siendo actualizado. Intenta nuevamente.'], 423);
+        }
+
+        try {
 
         $filasQuery = DB::table('otros_productos_ventas_diarias')
             ->whereDate('fecha_hora', $fecha)
@@ -855,11 +899,13 @@ class OtrosProductosController extends Controller
         }
 
         return response()->json(['message' => 'Día cerrado correctamente']);
+        } finally {
+            $this->liberarBloqueoVentasDiarias($fecha);
+        }
     }
 
     public function ventasDiariasReabrir(Request $request)
     {
-        $this->asegurarColumnasHuevos();
 
         $validator = Validator::make($request->all(), [
             'fecha' => ['required', 'date'],
@@ -876,6 +922,12 @@ class OtrosProductosController extends Controller
 
         $fecha = $request->input('fecha');
         $esAdministrador = $usuario->role === 'admin';
+
+        if (!$this->adquirirBloqueoVentasDiarias($fecha)) {
+            return response()->json(['message' => 'El registro está siendo actualizado. Intenta nuevamente.'], 423);
+        }
+
+        try {
 
         $filasQuery = DB::table('otros_productos_ventas_diarias')
             ->whereDate('fecha_hora', $fecha)
@@ -915,6 +967,9 @@ class OtrosProductosController extends Controller
         }
 
         return response()->json(['message' => 'Día reabierto correctamente']);
+        } finally {
+            $this->liberarBloqueoVentasDiarias($fecha);
+        }
     }
 
     private function consumirStockPorLotes(int $productoId, float $cantidadNecesaria, int $ventaId): array
@@ -1146,50 +1201,17 @@ class OtrosProductosController extends Controller
         return isset(self::PRESENTACIONES_HUEVO[$clave]) ? (float) self::PRESENTACIONES_HUEVO[$clave] : null;
     }
 
-    private function asegurarColumnasHuevos(): void
+    private function adquirirBloqueoVentasDiarias(string $fecha): bool
     {
-        if (!Schema::hasTable('otros_productos_venta_lotes_consumos')) {
-            Schema::create('otros_productos_venta_lotes_consumos', function (Blueprint $table) {
-                $table->id('consumo_id');
-                $table->unsignedBigInteger('venta_op_diaria_id');
-                $table->unsignedBigInteger('compra_lote_detalle_id');
-                $table->decimal('cantidad', 12, 4);
-                $table->decimal('costo_unitario', 12, 6);
-                $table->decimal('costo_total', 12, 2);
-                $table->timestamp('creado_en')->nullable();
-                $table->index('venta_op_diaria_id', 'op_consumos_venta_idx');
-                $table->index('compra_lote_detalle_id', 'op_consumos_lote_idx');
-            });
-        }
+        $clave = 'pollo-fresco:ventas-diarias:' . Carbon::parse($fecha)->toDateString();
+        $resultado = DB::selectOne('SELECT GET_LOCK(?, 10) AS adquirido', [$clave]);
+        return (int) ($resultado->adquirido ?? 0) === 1;
+    }
 
-        if (Schema::hasTable('compras_lote_detalle')) {
-            $columnas = [
-                'presentacion_ingreso' => fn (Blueprint $table) => $table->string('presentacion_ingreso', 30)->nullable()->after('cantidad'),
-                'cantidad_presentacion' => fn (Blueprint $table) => $table->decimal('cantidad_presentacion', 12, 2)->nullable()->after('presentacion_ingreso'),
-                'factor_conversion' => fn (Blueprint $table) => $table->decimal('factor_conversion', 12, 2)->nullable()->after('cantidad_presentacion'),
-                'costo_total_compra' => fn (Blueprint $table) => $table->decimal('costo_total_compra', 12, 2)->nullable()->after('costo_kilo'),
-            ];
-
-            foreach ($columnas as $columna => $callback) {
-                if (!Schema::hasColumn('compras_lote_detalle', $columna)) {
-                    Schema::table('compras_lote_detalle', $callback);
-                }
-            }
-        }
-
-        if (Schema::hasTable('otros_productos_ventas_diarias')) {
-            $columnas = [
-                'presentacion_venta' => fn (Blueprint $table) => $table->string('presentacion_venta', 30)->nullable()->after('cantidad'),
-                'cantidad_presentacion' => fn (Blueprint $table) => $table->decimal('cantidad_presentacion', 12, 2)->nullable()->after('presentacion_venta'),
-                'factor_conversion' => fn (Blueprint $table) => $table->decimal('factor_conversion', 12, 2)->nullable()->after('cantidad_presentacion'),
-            ];
-
-            foreach ($columnas as $columna => $callback) {
-                if (!Schema::hasColumn('otros_productos_ventas_diarias', $columna)) {
-                    Schema::table('otros_productos_ventas_diarias', $callback);
-                }
-            }
-        }
+    private function liberarBloqueoVentasDiarias(string $fecha): void
+    {
+        $clave = 'pollo-fresco:ventas-diarias:' . Carbon::parse($fecha)->toDateString();
+        DB::selectOne('SELECT RELEASE_LOCK(?) AS liberado', [$clave]);
     }
 
 }

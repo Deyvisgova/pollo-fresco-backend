@@ -28,7 +28,6 @@ class CmsPaginaPublicaController extends Controller
             'versiones' => DB::table('cms_versiones')->where('cms_contenido_id', $registro->cms_contenido_id)->orderByDesc('numero')->limit(15)->get(),
             'multimedia' => $this->multimedia(),
             'ofertas' => $this->ofertas(),
-            'productos' => DB::table('productos')->orderBy('grupo_venta')->orderBy('nombre')->get(),
             'catalogo_publico' => $this->catalogoPublico(),
         ]);
     }
@@ -280,7 +279,7 @@ class CmsPaginaPublicaController extends Controller
     public function guardarOferta(Request $request, ?int $id = null)
     {
         $datos = $request->validate([
-            'producto_id' => ['nullable', 'integer', 'exists:productos,producto_id'],
+            'cms_catalogo_publico_id' => ['nullable', 'integer', 'exists:cms_catalogo_publico,cms_catalogo_publico_id'],
             'titulo' => ['required', 'string', 'max:150'],
             'descripcion' => ['nullable', 'string', 'max:1000'],
             'precio_normal' => ['nullable', 'numeric', 'min:0'],
