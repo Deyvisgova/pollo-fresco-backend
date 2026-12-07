@@ -35,7 +35,11 @@ class ClienteController extends Controller
             });
         }
 
-        $query->orderBy('nombres');
+        if ($request->query('orden') === 'recientes') {
+            $query->orderByDesc('cliente_id');
+        } else {
+            $query->orderBy('nombres')->orderBy('apellidos');
+        }
 
         if ($request->filled('limit')) {
             $limit = max(1, min((int) $request->query('limit'), 50));

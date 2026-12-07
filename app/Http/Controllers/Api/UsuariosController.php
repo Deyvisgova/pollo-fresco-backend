@@ -114,7 +114,9 @@ class UsuariosController extends Controller
             'telefono' => ['nullable', 'string', 'max:9'],
             'password' => [
                 $usuarioId ? 'nullable' : 'required',
-                PasswordRule::min(12)->mixedCase()->letters()->numbers()->symbols(),
+                'string',
+                'max:128',
+                PasswordRule::min(8)->mixedCase()->letters()->numbers()->symbols(),
                 'confirmed',
             ],
             'activo' => ['required', 'boolean'],

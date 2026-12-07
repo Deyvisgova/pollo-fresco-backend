@@ -45,6 +45,30 @@ class RouteServiceProvider extends ServiceProvider
             return Limit::perMinute(120)->by('api-ip:'.$request->ip());
         });
 
+        RateLimiter::for('expensive', function (Request $request) {
+            $actor = $request->user()?->getAuthIdentifier() ?? $request->ip();
+
+            return [
+                Limit::perMinute(2)->by('expensive-minute:'.$actor),
+                Limit::perHour(10)->by('expensive-hour:'.$actor),
+            ];
+        });
+
+        RateLimiter::for('uploads', function (Request $request) {
+            $actor = $request->user()?->getAuthIdentifier() ?? $request->ip();
+
+            return [
+                Limit::perMinute(10)->by('uploads-minute:'.$actor),
+                Limit::perHour(100)->by('uploads-hour:'.$actor),
+            ];
+        });
+
+        RateLimiter::for('sunat', function (Request $request) {
+            $actor = $request->user()?->getAuthIdentifier() ?? $request->ip();
+
+            return Limit::perMinute(10)->by('sunat:'.$actor);
+        });
+
         $this->routes(function () {
             Route::middleware('api')
                 ->prefix('api')

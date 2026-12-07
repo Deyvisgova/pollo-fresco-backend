@@ -48,6 +48,9 @@ return [
 
     'encrypt' => (bool) env('SESSION_ENCRYPT', false),
 
+    // Keep existing sessions valid during the Laravel 13 upgrade.
+    'serialization' => 'php',
+
     /*
     |--------------------------------------------------------------------------
     | Session File Location

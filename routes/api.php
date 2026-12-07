@@ -2,6 +2,7 @@
 
 use App\Http\Controllers\Api\AuthController;
 use App\Http\Controllers\Api\ClienteController;
+use App\Http\Controllers\Api\CmsPaginaPublicaController;
 use App\Http\Controllers\Api\ComprobantePdfController;
 use App\Http\Controllers\Api\ConfiguracionController;
 use App\Http\Controllers\Api\ConfiguracionSunatController;
@@ -11,9 +12,8 @@ use App\Http\Controllers\Api\GastoController;
 use App\Http\Controllers\Api\MantenimientoController;
 use App\Http\Controllers\Api\OperacionSunatController;
 use App\Http\Controllers\Api\OtrosProductosController;
-use App\Http\Controllers\Api\PagoProveedorController;
 use App\Http\Controllers\Api\PaginaPublicaController;
-use App\Http\Controllers\Api\CmsPaginaPublicaController;
+use App\Http\Controllers\Api\PagoProveedorController;
 use App\Http\Controllers\Api\PedidoDeliveryController;
 use App\Http\Controllers\Api\ProveedorController;
 use App\Http\Controllers\Api\ReporteController;
@@ -101,7 +101,7 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
         Route::get('mantenimiento', [MantenimientoController::class, 'index']);
         Route::get('mantenimiento/google-drive/autorizar', [MantenimientoController::class, 'autorizarGoogleDrive'])->middleware('throttle:10,1');
         Route::post('mantenimiento/google-drive/probar', [MantenimientoController::class, 'probarGoogleDrive'])->middleware('throttle:10,1');
-        Route::post('mantenimiento/respaldos', [MantenimientoController::class, 'crearRespaldo']);
+        Route::post('mantenimiento/respaldos', [MantenimientoController::class, 'crearRespaldo'])->middleware('throttle:expensive');
         Route::get('mantenimiento/respaldos/{archivo}/descargar', [MantenimientoController::class, 'descargar']);
         Route::post('mantenimiento/respaldos/{archivo}/restaurar', [MantenimientoController::class, 'restaurar'])->middleware('throttle:3,1');
         Route::post('mantenimiento/restablecer-fabrica', [MantenimientoController::class, 'restablecerFabrica'])->middleware('throttle:3,1');
@@ -155,7 +155,7 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
         Route::put('cms/pagina-publica/borrador', [CmsPaginaPublicaController::class, 'guardarBorrador']);
         Route::post('cms/pagina-publica/publicar', [CmsPaginaPublicaController::class, 'publicar']);
         Route::post('cms/pagina-publica/versiones/{versionId}/restaurar', [CmsPaginaPublicaController::class, 'restaurar'])->whereNumber('versionId');
-        Route::post('cms/multimedia', [CmsPaginaPublicaController::class, 'subirMultimedia']);
+        Route::post('cms/multimedia', [CmsPaginaPublicaController::class, 'subirMultimedia'])->middleware('throttle:uploads');
         Route::delete('cms/multimedia/{id}', [CmsPaginaPublicaController::class, 'eliminarMultimedia'])->whereNumber('id');
         Route::post('cms/ofertas', [CmsPaginaPublicaController::class, 'guardarOferta']);
         Route::put('cms/ofertas/{id}', [CmsPaginaPublicaController::class, 'guardarOferta'])->whereNumber('id');
@@ -168,15 +168,16 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
         Route::get('ventas', [VentaController::class, 'index']);
         Route::post('ventas/{ventaId}/nota-credito', [VentaController::class, 'crearNotaCredito']);
         Route::post('ventas/{ventaId}/nota-debito', [VentaController::class, 'crearNotaDebito']);
-        Route::post('ventas/{ventaId}/enviar-sunat', [VentaController::class, 'enviarSunat']);
+        Route::post('ventas/{ventaId}/anular', [VentaController::class, 'anularInterno']);
+        Route::post('ventas/{ventaId}/enviar-sunat', [VentaController::class, 'enviarSunat'])->middleware('throttle:sunat');
         Route::get('ventas/{ventaId}/xml', [VentaController::class, 'xml']);
         Route::get('ventas/{ventaId}/cdr', [VentaController::class, 'cdr']);
         Route::get('sunat/resumenes', [OperacionSunatController::class, 'resumenes']);
         Route::get('sunat/resumenes-pendientes', [OperacionSunatController::class, 'resumenesPendientes']);
-        Route::post('sunat/resumenes', [OperacionSunatController::class, 'enviarResumen']);
-        Route::post('sunat/resumenes/{resumenId}/consultar', [OperacionSunatController::class, 'consultarResumen']);
+        Route::post('sunat/resumenes', [OperacionSunatController::class, 'enviarResumen'])->middleware('throttle:sunat');
+        Route::post('sunat/resumenes/{resumenId}/consultar', [OperacionSunatController::class, 'consultarResumen'])->middleware('throttle:sunat');
         Route::get('sunat/bajas', [OperacionSunatController::class, 'bajas']);
-        Route::post('sunat/bajas/ventas/{ventaId}', [OperacionSunatController::class, 'enviarBaja']);
-        Route::post('sunat/bajas/{bajaId}/consultar', [OperacionSunatController::class, 'consultarBaja']);
+        Route::post('sunat/bajas/ventas/{ventaId}', [OperacionSunatController::class, 'enviarBaja'])->middleware('throttle:sunat');
+        Route::post('sunat/bajas/{bajaId}/consultar', [OperacionSunatController::class, 'consultarBaja'])->middleware('throttle:sunat');
     });
 });

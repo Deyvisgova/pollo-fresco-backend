@@ -32,9 +32,13 @@ class ProveedorController extends Controller
             });
         }
 
-        return response()->json(
-            $query->orderBy('nombres')->get()
-        );
+        if ($request->query('orden') === 'recientes') {
+            $query->orderByDesc('proveedor_id');
+        } else {
+            $query->orderBy('nombres')->orderBy('apellidos');
+        }
+
+        return response()->json($query->get());
     }
 
     /**

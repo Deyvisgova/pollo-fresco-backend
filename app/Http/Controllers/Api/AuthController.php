@@ -25,7 +25,7 @@ class AuthController extends Controller
     {
         $validated = $request->validate([
             'current_password' => ['required', 'string'],
-            'password' => ['required', 'confirmed', PasswordRule::min(12)->mixedCase()->letters()->numbers()->symbols()],
+            'password' => ['required', 'string', 'max:128', 'confirmed', PasswordRule::min(8)->mixedCase()->letters()->numbers()->symbols()],
         ]);
 
         $user = $request->user();
@@ -218,7 +218,7 @@ class AuthController extends Controller
         $validated = $request->validate([
             'token' => ['required'],
             'email' => ['required', 'string', 'email'],
-            'password' => ['required', 'confirmed', PasswordRule::min(12)->mixedCase()->letters()->numbers()->symbols()],
+            'password' => ['required', 'string', 'max:128', 'confirmed', PasswordRule::min(8)->mixedCase()->letters()->numbers()->symbols()],
         ]);
 
         $status = Password::reset($validated, function (User $user, string $password) {

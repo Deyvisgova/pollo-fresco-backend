@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Storage;
@@ -76,6 +77,8 @@ class CmsPaginaPublicaController extends Controller
             DB::table('cms_catalogo_publico')->where('cms_catalogo_publico_id', $id)->update($datos);
         }
 
+        $this->limpiarCachePublica();
+
         return response()->json([
             'message' => 'Producto del catálogo público guardado.',
             'producto' => $this->catalogoPublicoPorId($id),
@@ -86,6 +89,8 @@ class CmsPaginaPublicaController extends Controller
     {
         $eliminados = DB::table('cms_catalogo_publico')->where('cms_catalogo_publico_id', $id)->delete();
         abort_unless($eliminados, 404, 'Producto público no encontrado.');
+
+        $this->limpiarCachePublica();
 
         return response()->json(['message' => 'Producto retirado del catálogo público.']);
     }
@@ -125,6 +130,8 @@ class CmsPaginaPublicaController extends Controller
             ]);
         });
 
+        $this->limpiarCachePublica();
+
         return response()->json(['message' => 'Cambios publicados correctamente.']);
     }
 
@@ -157,9 +164,10 @@ class CmsPaginaPublicaController extends Controller
         $perfil = (string) ($datos['perfil'] ?? 'general');
         $dimensionesObjetivo = $tipo === 'imagen' ? $this->dimensionesPerfil($perfil) : null;
         $extension = $dimensionesObjetivo ? 'webp' : strtolower($archivo->getClientOriginalExtension() ?: ($tipo === 'video' ? 'mp4' : 'webp'));
-        $nombre = Str::uuid() . '.' . $extension;
-        $ruta = 'cms/' . $nombre;
-        $ancho = null; $alto = null;
+        $nombre = Str::uuid().'.'.$extension;
+        $ruta = 'cms/'.$nombre;
+        $ancho = null;
+        $alto = null;
         if ($dimensionesObjetivo) {
             $destino = Storage::disk('local')->path($ruta);
             File::ensureDirectoryExists(dirname($destino));
@@ -245,14 +253,18 @@ class CmsPaginaPublicaController extends Controller
                 : 0;
             $catalogo = DB::table('cms_catalogo_publico')->where('cms_multimedia_id', $id)->update(['cms_multimedia_id' => null, 'updated_at' => now()]);
             $contenidos = 0;
-            $fragmento = '/api/pagina-publica/multimedia/' . $id;
+            $fragmento = '/api/pagina-publica/multimedia/'.$id;
 
             DB::table('cms_contenidos')->get()->each(function ($registro) use ($fragmento, &$contenidos) {
                 $cambios = [];
                 foreach (['contenido_borrador', 'contenido_publicado'] as $campo) {
-                    if (! $registro->{$campo}) continue;
+                    if (! $registro->{$campo}) {
+                        continue;
+                    }
                     $contenido = json_decode($registro->{$campo}, true);
-                    if (! is_array($contenido)) continue;
+                    if (! is_array($contenido)) {
+                        continue;
+                    }
                     $modificado = false;
                     array_walk_recursive($contenido, function (&$valor) use ($fragmento, &$modificado) {
                         if (is_string($valor) && str_contains($valor, $fragmento)) {
@@ -260,7 +272,9 @@ class CmsPaginaPublicaController extends Controller
                             $modificado = true;
                         }
                     });
-                    if ($modificado) $cambios[$campo] = json_encode($contenido, JSON_UNESCAPED_UNICODE);
+                    if ($modificado) {
+                        $cambios[$campo] = json_encode($contenido, JSON_UNESCAPED_UNICODE);
+                    }
                 }
                 if ($cambios) {
                     $cambios['updated_at'] = now();
@@ -270,9 +284,13 @@ class CmsPaginaPublicaController extends Controller
             });
 
             DB::table('cms_multimedia')->where('cms_multimedia_id', $id)->update(['deleted_at' => now(), 'updated_at' => now()]);
+
+            $this->limpiarCachePublica();
+
             return $ofertas + $productos + $catalogo + $contenidos;
         });
-        File::deleteDirectory(Storage::disk('local')->path('cms-variants/' . $id));
+        File::deleteDirectory(Storage::disk('local')->path('cms-variants/'.$id));
+
         return response()->json(['message' => 'Archivo retirado de la biblioteca.', 'desvinculados' => $desvinculados]);
     }
 
@@ -293,22 +311,32 @@ class CmsPaginaPublicaController extends Controller
             abort_unless(DB::table('cms_ofertas')->where('cms_oferta_id', $id)->exists(), 404);
             DB::table('cms_ofertas')->where('cms_oferta_id', $id)->update($datos);
         } else {
-            $datos['creado_por'] = $request->user()?->id; $datos['created_at'] = now();
+            $datos['creado_por'] = $request->user()?->id;
+            $datos['created_at'] = now();
             $id = DB::table('cms_ofertas')->insertGetId($datos);
         }
+        $this->limpiarCachePublica();
+
         return response()->json(['message' => 'Oferta guardada.', 'oferta' => DB::table('cms_ofertas')->where('cms_oferta_id', $id)->first()]);
     }
 
     public function eliminarOferta(int $id)
     {
         DB::table('cms_ofertas')->where('cms_oferta_id', $id)->delete();
+        $this->limpiarCachePublica();
+
         return response()->json(['message' => 'Oferta eliminada.']);
+    }
+
+    private function limpiarCachePublica(): void
+    {
+        Cache::forget('pagina-publica:contenido:v1');
     }
 
     private function limpiarBannersAntiguos(array $contenido): array
     {
         foreach (['nosotros', 'productos', 'ofertas', 'clientes', 'contacto'] as $pagina) {
-            $campo = 'banner_' . $pagina . '_url';
+            $campo = 'banner_'.$pagina.'_url';
             if (str_starts_with((string) ($contenido[$campo] ?? ''), 'assets/images/banners-paginas/')) {
                 $contenido[$campo] = '';
             }
@@ -320,7 +348,9 @@ class CmsPaginaPublicaController extends Controller
     private function registro(PaginaPublicaController $pagina): object
     {
         $registro = DB::table('cms_contenidos')->where('clave', 'pagina_publica')->first();
-        if ($registro) return $registro;
+        if ($registro) {
+            return $registro;
+        }
         $contenido = $pagina->contenido();
         $id = DB::table('cms_contenidos')->insertGetId([
             'clave' => 'pagina_publica',
@@ -328,6 +358,7 @@ class CmsPaginaPublicaController extends Controller
             'contenido_publicado' => json_encode($contenido, JSON_UNESCAPED_UNICODE),
             'publicado_en' => now(), 'created_at' => now(), 'updated_at' => now(),
         ]);
+
         return DB::table('cms_contenidos')->where('cms_contenido_id', $id)->first();
     }
 
@@ -397,7 +428,7 @@ class CmsPaginaPublicaController extends Controller
 
     private function multimedia(): array
     {
-        return DB::table('cms_multimedia')->whereNull('deleted_at')->orderByDesc('cms_multimedia_id')->get()->map(fn ($fila) => array_merge((array) $fila, ['url' => url('/api/pagina-publica/multimedia/' . $fila->cms_multimedia_id)]))->all();
+        return DB::table('cms_multimedia')->whereNull('deleted_at')->orderByDesc('cms_multimedia_id')->get()->map(fn ($fila) => array_merge((array) $fila, ['url' => url('/api/pagina-publica/multimedia/'.$fila->cms_multimedia_id)]))->all();
     }
 
     private function catalogoPublico(): array
@@ -413,7 +444,8 @@ class CmsPaginaPublicaController extends Controller
                 $fila['visible'] = (bool) $producto->visible;
                 $fila['orden'] = (int) $producto->orden;
                 $fila['precio_referencia'] = $producto->precio_referencia !== null ? (float) $producto->precio_referencia : null;
-                $fila['imagen_url'] = $producto->imagen_id ? url('/api/pagina-publica/multimedia/' . $producto->imagen_id) : null;
+                $fila['imagen_url'] = $producto->imagen_id ? url('/api/pagina-publica/multimedia/'.$producto->imagen_id) : null;
+
                 return $fila;
             })->all();
     }
@@ -433,11 +465,22 @@ class CmsPaginaPublicaController extends Controller
         $fila['visible'] = (bool) $producto->visible;
         $fila['orden'] = (int) $producto->orden;
         $fila['precio_referencia'] = $producto->precio_referencia !== null ? (float) $producto->precio_referencia : null;
-        $fila['imagen_url'] = $producto->imagen_id ? url('/api/pagina-publica/multimedia/' . $producto->imagen_id) : null;
+        $fila['imagen_url'] = $producto->imagen_id ? url('/api/pagina-publica/multimedia/'.$producto->imagen_id) : null;
+
         return $fila;
     }
-    private function multimediaPorId(int $id): array { $fila = DB::table('cms_multimedia')->where('cms_multimedia_id', $id)->first(); return array_merge((array) $fila, ['url' => url('/api/pagina-publica/multimedia/' . $id)]); }
-    private function ofertas(): array { return DB::table('cms_ofertas')->orderBy('orden')->orderByDesc('cms_oferta_id')->get()->all(); }
+
+    private function multimediaPorId(int $id): array
+    {
+        $fila = DB::table('cms_multimedia')->where('cms_multimedia_id', $id)->first();
+
+        return array_merge((array) $fila, ['url' => url('/api/pagina-publica/multimedia/'.$id)]);
+    }
+
+    private function ofertas(): array
+    {
+        return DB::table('cms_ofertas')->orderBy('orden')->orderByDesc('cms_oferta_id')->get()->all();
+    }
 
     private function anchoPermitido(int $solicitado, int $anchoOriginal): int
     {
@@ -449,6 +492,7 @@ class CmsPaginaPublicaController extends Controller
                 break;
             }
         }
+
         return min($seleccionado, max(1, $anchoOriginal));
     }
 
@@ -473,11 +517,12 @@ class CmsPaginaPublicaController extends Controller
         int $anchoFinal,
         int $altoFinal,
         int $margen = 0
-    ): bool
-    {
+    ): bool {
         $contenido = @File::get($origenRuta);
         $origen = $contenido ? @imagecreatefromstring($contenido) : false;
-        if (! $origen) return false;
+        if (! $origen) {
+            return false;
+        }
         $origen = $this->orientarImagen($origen, $origenRuta, $mime);
 
         $anchoOrigen = imagesx($origen);
@@ -499,6 +544,7 @@ class CmsPaginaPublicaController extends Controller
         $guardado = imagewebp($destino, $destinoRuta, 86);
         imagedestroy($origen);
         imagedestroy($destino);
+
         return $guardado;
     }
 
@@ -506,7 +552,9 @@ class CmsPaginaPublicaController extends Controller
     {
         $contenido = @File::get($origenRuta);
         $origen = $contenido ? @imagecreatefromstring($contenido) : false;
-        if (! $origen) return false;
+        if (! $origen) {
+            return false;
+        }
         $origen = $this->orientarImagen($origen, $origenRuta, $mime);
 
         $anchoOrigen = imagesx($origen);
@@ -520,6 +568,7 @@ class CmsPaginaPublicaController extends Controller
         $destino = imagecreatetruecolor($anchoFinal, $altoFinal);
         if (! $destino) {
             imagedestroy($origen);
+
             return false;
         }
         imagealphablending($destino, false);
@@ -534,12 +583,15 @@ class CmsPaginaPublicaController extends Controller
         $guardado = @imagewebp($destino, $destinoRuta, 82);
         imagedestroy($origen);
         imagedestroy($destino);
+
         return $guardado;
     }
 
     private function orientarImagen(\GdImage $imagen, string $ruta, string $mime): \GdImage
     {
-        if ($mime !== 'image/jpeg' || ! function_exists('exif_read_data')) return $imagen;
+        if ($mime !== 'image/jpeg' || ! function_exists('exif_read_data')) {
+            return $imagen;
+        }
         $exif = @exif_read_data($ruta);
         $orientacion = (int) (is_array($exif) ? ($exif['Orientation'] ?? 1) : 1);
         $rotada = match ($orientacion) {
@@ -548,30 +600,42 @@ class CmsPaginaPublicaController extends Controller
             8 => imagerotate($imagen, 90, 0),
             default => false,
         };
-        if (! $rotada) return $imagen;
+        if (! $rotada) {
+            return $imagen;
+        }
         imagedestroy($imagen);
+
         return $rotada;
     }
 
     private function formatoPreferido(Request $request): string
     {
         $solicitado = strtolower((string) $request->query('format', 'auto'));
-        if ($solicitado === 'avif' && function_exists('imageavif')) return 'avif';
-        if ($solicitado === 'webp') return 'webp';
+        if ($solicitado === 'avif' && function_exists('imageavif')) {
+            return 'avif';
+        }
+        if ($solicitado === 'webp') {
+            return 'webp';
+        }
         $aceptaAvif = Str::contains(strtolower((string) $request->header('Accept')), 'image/avif');
+
         return $aceptaAvif && function_exists('imageavif') ? 'avif' : 'webp';
     }
 
     private function crearVarianteImagen(object $archivo, string $rutaOriginal, int $ancho, string $formato): ?string
     {
-        $firma = substr(sha1($archivo->archivo . '|' . File::size($rutaOriginal) . '|' . File::lastModified($rutaOriginal)), 0, 12);
-        $rutaRelativa = 'cms-variants/' . $archivo->cms_multimedia_id . '/' . $firma . '-' . $ancho . '.' . $formato;
+        $firma = substr(sha1($archivo->archivo.'|'.File::size($rutaOriginal).'|'.File::lastModified($rutaOriginal)), 0, 12);
+        $rutaRelativa = 'cms-variants/'.$archivo->cms_multimedia_id.'/'.$firma.'-'.$ancho.'.'.$formato;
         $rutaVariante = Storage::disk('local')->path($rutaRelativa);
-        if (File::exists($rutaVariante)) return $rutaVariante;
+        if (File::exists($rutaVariante)) {
+            return $rutaVariante;
+        }
 
         $contenido = @File::get($rutaOriginal);
         $origen = $contenido ? @imagecreatefromstring($contenido) : false;
-        if (! $origen) return null;
+        if (! $origen) {
+            return null;
+        }
 
         $anchoOriginal = imagesx($origen);
         $altoOriginal = imagesy($origen);
@@ -580,6 +644,7 @@ class CmsPaginaPublicaController extends Controller
         $destino = imagecreatetruecolor($anchoFinal, $altoFinal);
         if (! $destino) {
             imagedestroy($origen);
+
             return null;
         }
 
@@ -596,6 +661,7 @@ class CmsPaginaPublicaController extends Controller
 
         imagedestroy($origen);
         imagedestroy($destino);
+
         return $guardado ? $rutaVariante : null;
     }
 }

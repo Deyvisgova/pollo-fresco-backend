@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Services\VentasDiariasService;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -11,6 +12,9 @@ use Illuminate\Support\Facades\Validator;
 
 class OtrosProductosController extends Controller
 {
+    public function __construct(private readonly VentasDiariasService $ventasDiarias)
+    {
+    }
     public function stockDisponible()
     {
         return response()->json(
@@ -95,7 +99,11 @@ class OtrosProductosController extends Controller
             ->when($termino !== '', function ($query) use ($termino) {
                 $query->where('p.nombre', 'like', '%' . $termino . '%');
             })
-            ->orderBy('p.nombre')
+            ->when(
+                $request->query('orden') === 'recientes',
+                fn ($query) => $query->orderByDesc('p.producto_id'),
+                fn ($query) => $query->orderBy('p.nombre')
+            )
             ->get();
 
         return response()->json($productos);
@@ -243,6 +251,11 @@ class OtrosProductosController extends Controller
 
         DB::beginTransaction();
         try {
+            $precioMinimo = $this->precioMinimoSinPerdida($productoId, $cantidad, $costoTotalCompra);
+            if ($precioVenta + 0.0001 < $precioMinimo) {
+                throw new \DomainException('El precio de venta no puede ser menor a S/ ' . number_format($precioMinimo, 2) . ' para evitar pérdidas.');
+            }
+
             $compraLoteId = DB::table('compras_lote')->insertGetId([
                 'usuario_id' => $usuario->usuario_id,
                 'proveedor_id' => $proveedorId,
@@ -276,6 +289,9 @@ class OtrosProductosController extends Controller
             DB::table('compras_lote_detalle')->insert($detalle);
 
             DB::commit();
+        } catch (\DomainException $e) {
+            DB::rollBack();
+            return response()->json(['message' => $e->getMessage()], 422);
         } catch (\Throwable $e) {
             DB::rollBack();
             return response()->json(['message' => 'No se pudo guardar el lote'], 500);
@@ -360,6 +376,11 @@ class OtrosProductosController extends Controller
 
         DB::beginTransaction();
         try {
+            $precioMinimo = $this->precioMinimoSinPerdida($productoId, $cantidad, $costoTotalCompra, $compraLoteId);
+            if ($precioVenta + 0.0001 < $precioMinimo) {
+                throw new \DomainException('El precio de venta no puede ser menor a S/ ' . number_format($precioMinimo, 2) . ' para evitar pérdidas.');
+            }
+
             DB::table('compras_lote')
                 ->where('compra_lote_id', $compraLoteId)
                 ->update([
@@ -400,6 +421,9 @@ class OtrosProductosController extends Controller
             }
 
             DB::commit();
+        } catch (\DomainException $e) {
+            DB::rollBack();
+            return response()->json(['message' => $e->getMessage()], 422);
         } catch (\Throwable $e) {
             DB::rollBack();
             return response()->json(['message' => 'No se pudo actualizar el lote'], 500);
@@ -494,6 +518,9 @@ class OtrosProductosController extends Controller
             'opvd.total_congelados',
             'opvd.fecha_hora',
             'opvd.cerrado_en',
+            'opvd.estado',
+            'opvd.comprobante_venta_id',
+            'opvd.motivo_anulacion',
             'p.nombre as producto_nombre',
             'p.grupo_venta',
             DB::raw("COALESCE(NULLIF(u.name, ''), NULLIF(u.usuario, ''), u.email, 'Usuario') as usuario_nombre"),
@@ -529,7 +556,7 @@ class OtrosProductosController extends Controller
         }
 
         $filas = $filasQuery
-            ->orderBy('opvd.venta_op_diaria_id')
+            ->orderByDesc('opvd.venta_op_diaria_id')
             ->get();
 
         $cierresHistoricosQuery = DB::table('otros_productos_ventas_diarias as opvd')
@@ -547,6 +574,11 @@ class OtrosProductosController extends Controller
                 'opvd.total_congelados',
                 'opvd.fecha_hora',
                 'opvd.cerrado_en',
+                'opvd.estado',
+                'opvd.origen',
+                'opvd.pedido_id',
+                'opvd.comprobante_venta_id',
+                'opvd.motivo_anulacion',
                 'p.nombre as producto_nombre',
                 'p.grupo_venta',
             ])
@@ -574,7 +606,8 @@ class OtrosProductosController extends Controller
                 $items = [];
 
                 foreach ($rows as $row) {
-                    $subtotal = (float) $row->total;
+                    $totalOriginal = (float) $row->total;
+                    $subtotal = ($row->estado ?? 'ACTIVA') === 'ANULADA' ? 0 : $totalOriginal;
 
                     if ($row->grupo_venta === 'HUEVOS') {
                         $totales['huevos'] += $subtotal;
@@ -595,7 +628,12 @@ class OtrosProductosController extends Controller
                         'cantidad_presentacion' => $row->cantidad_presentacion !== null ? (float) $row->cantidad_presentacion : null,
                         'factor_conversion' => $row->factor_conversion !== null ? (float) $row->factor_conversion : null,
                         'precio' => (float) $row->precio,
-                        'total' => $subtotal,
+                        'total' => $totalOriginal,
+                        'estado' => $row->estado ?? 'ACTIVA',
+                        'origen' => $row->origen ?? 'MANUAL',
+                        'pedido_id' => $row->pedido_id,
+                        'comprobante_venta_id' => $row->comprobante_venta_id,
+                        'motivo_anulacion' => $row->motivo_anulacion,
                     ];
                 }
 
@@ -631,7 +669,7 @@ class OtrosProductosController extends Controller
             'filas.*.cantidad_presentacion' => ['nullable', 'numeric', 'min:0.01'],
             'filas.*.fecha_hora' => ['nullable', 'date'],
             'filas.*.pedido_id' => ['nullable', 'integer', 'exists:pedidos,pedido_id'],
-            'filas.*.origen' => ['nullable', 'in:MANUAL,PEDIDO_DELIVERY'],
+            'filas.*.origen' => ['nullable', 'in:MANUAL'],
             'eliminar_ids' => ['array'],
             'eliminar_ids.*' => ['integer'],
         ]);
@@ -658,6 +696,13 @@ class OtrosProductosController extends Controller
             ->whereIn('producto_id', $filas->pluck('producto_id')->filter()->values())
             ->get()
             ->keyBy('producto_id');
+
+        $productoNoPermitido = $productosVenta->first(
+            fn ($producto) => ! in_array($producto->grupo_venta, ['HUEVOS', 'CONGELADO'], true)
+        );
+        if ($productoNoPermitido) {
+            return response()->json(['message' => 'Ventas diarias solo acepta productos de HUEVOS y CONGELADO.'], 422);
+        }
 
         try {
             $filasNormalizadas = $filas->map(function ($fila) use ($productosVenta) {
@@ -686,9 +731,14 @@ class OtrosProductosController extends Controller
                 }
 
                 $idsEliminar = collect($request->input('eliminar_ids', []))->map(fn ($id) => (int) $id)->unique()->values();
+                $idsActualizar = $filasNormalizadas->pluck('venta_op_diaria_id')->filter()->map(fn ($id) => (int) $id);
+                $this->ventasDiarias->restaurarStockDeVentas($idsEliminar->merge($idsActualizar));
                 if ($idsEliminar->isNotEmpty()) {
                     $eliminar = DB::table('otros_productos_ventas_diarias')
                         ->whereIn('venta_op_diaria_id', $idsEliminar)
+                        ->where(function ($query) {
+                            $query->whereNull('origen')->orWhere('origen', 'MANUAL');
+                        })
                         ->whereNull('cerrado_en');
                     if (!$esAdministrador) {
                         $eliminar->where('usuario_id', $usuario->usuario_id);
@@ -705,6 +755,9 @@ class OtrosProductosController extends Controller
                     if ($ventaId) {
                         $consultaExistente = DB::table('otros_productos_ventas_diarias')
                             ->where('venta_op_diaria_id', $ventaId)
+                            ->where(function ($query) {
+                                $query->whereNull('origen')->orWhere('origen', 'MANUAL');
+                            })
                             ->whereNull('cerrado_en')
                             ->lockForUpdate();
                         if (!$esAdministrador) {
@@ -723,18 +776,8 @@ class OtrosProductosController extends Controller
                         throw new \InvalidArgumentException('La fecha de una fila no coincide con el día del registro.');
                     }
 
-                    $origen = strtoupper(trim((string) ($fila['origen'] ?? ($existente->origen ?? 'MANUAL'))));
-                    $origen = $origen === 'PEDIDO_DELIVERY' ? 'PEDIDO_DELIVERY' : 'MANUAL';
-                    $pedidoId = $origen === 'PEDIDO_DELIVERY' ? (int) ($fila['pedido_id'] ?? ($existente->pedido_id ?? 0)) : null;
-                    if ($origen === 'PEDIDO_DELIVERY') {
-                        $pedido = DB::table('pedidos')->where('pedido_id', $pedidoId);
-                        if (!$esAdministrador) {
-                            $pedido->where('vendedor_usuario_id', $usuario->usuario_id);
-                        }
-                        if (!$pedidoId || !$pedido->exists()) {
-                            throw new \DomainException('El pedido asociado no pertenece al usuario actual.');
-                        }
-                    }
+                    $origen = 'MANUAL';
+                    $pedidoId = null;
 
                     $datosFila = [
                         'producto_id' => (int) $fila['producto_id'],
@@ -744,6 +787,7 @@ class OtrosProductosController extends Controller
                         'total' => (float) $fila['total'],
                         'total_huevos' => $totales['huevos'],
                         'total_congelados' => $totales['congelados'],
+                        'estado' => 'ACTIVA',
                     ];
                     if ($tienePedidoId) {
                         $datosFila['pedido_id'] = $pedidoId ?: null;
@@ -773,6 +817,15 @@ class OtrosProductosController extends Controller
                         ]);
                     }
 
+                    $consumos = $this->ventasDiarias->reservarStockVenta(
+                        $ventaId,
+                        (int) $fila['producto_id'],
+                        (float) $fila['cantidad']
+                    );
+                    DB::table('otros_productos_ventas_diarias')
+                        ->where('venta_op_diaria_id', $ventaId)
+                        ->update(['compra_lote_detalle_id' => $consumos[0]['compra_lote_detalle_id'] ?? null]);
+
                     $guardadas[] = [
                         'client_key' => $fila['client_key'] ?? null,
                         'venta_op_diaria_id' => $ventaId,
@@ -783,6 +836,8 @@ class OtrosProductosController extends Controller
             });
         } catch (\DomainException $e) {
             return response()->json(['message' => $e->getMessage()], 409);
+        } catch (\RuntimeException $e) {
+            return response()->json(['message' => $e->getMessage()], 422);
         } catch (\InvalidArgumentException $e) {
             return response()->json(['message' => $e->getMessage()], 422);
         } catch (\Throwable $e) {
@@ -819,8 +874,11 @@ class OtrosProductosController extends Controller
 
         try {
 
+        $this->ventasDiarias->sincronizarFuentesDeFecha($fecha);
+
         $filasQuery = DB::table('otros_productos_ventas_diarias')
             ->whereDate('fecha_hora', $fecha)
+            ->where('estado', 'ACTIVA')
             ->whereNull('cerrado_en')
             ->orderBy('venta_op_diaria_id');
 
@@ -833,6 +891,7 @@ class OtrosProductosController extends Controller
         if ($filas->isEmpty()) {
             $consultaCerrado = DB::table('otros_productos_ventas_diarias')
                 ->whereDate('fecha_hora', $fecha)
+                ->where('estado', 'ACTIVA')
                 ->whereNotNull('cerrado_en');
 
             if (!$esAdministrador) {
@@ -853,7 +912,7 @@ class OtrosProductosController extends Controller
         DB::beginTransaction();
         try {
             foreach ($filas as $fila) {
-                $consumos = $this->consumirStockPorLotes(
+                $consumos = $this->ventasDiarias->reservarStockVenta(
                     (int) $fila->producto_id,
                     (float) $fila->cantidad,
                     (int) $fila->venta_op_diaria_id
@@ -931,6 +990,7 @@ class OtrosProductosController extends Controller
 
         $filasQuery = DB::table('otros_productos_ventas_diarias')
             ->whereDate('fecha_hora', $fecha)
+            ->where('estado', 'ACTIVA')
             ->whereNotNull('cerrado_en');
 
         if (!$esAdministrador) {
@@ -945,10 +1005,9 @@ class OtrosProductosController extends Controller
 
         DB::beginTransaction();
         try {
-            $this->restaurarStockPorConsumos($filas);
-
             $filasCerradas = DB::table('otros_productos_ventas_diarias')
                 ->whereDate('fecha_hora', $fecha)
+                ->where('estado', 'ACTIVA')
                 ->whereNotNull('cerrado_en');
 
             if (!$esAdministrador) {
@@ -957,7 +1016,6 @@ class OtrosProductosController extends Controller
 
             $filasCerradas->update([
                 'cerrado_en' => null,
-                'compra_lote_detalle_id' => null,
             ]);
 
             DB::commit();
@@ -1046,6 +1104,7 @@ class OtrosProductosController extends Controller
         $ventaIds = collect($filas)->pluck('venta_op_diaria_id')->filter()->values();
         $consumos = DB::table('otros_productos_venta_lotes_consumos')
             ->whereIn('venta_op_diaria_id', $ventaIds)
+            ->whereNull('revertido_en')
             ->lockForUpdate()
             ->get();
 
@@ -1101,6 +1160,38 @@ class OtrosProductosController extends Controller
                     'cantidad' => round((float) $detalle->cantidad + $cantidad, 4),
                 ]);
         }
+    }
+
+    private function precioMinimoSinPerdida(int $productoId, float $cantidadNueva, float $costoTotalNuevo, ?int $excluirCompraLoteId = null): float
+    {
+        $consulta = DB::table('compras_lote_detalle as cld')
+            ->join('compras_lote as cl', 'cl.compra_lote_id', '=', 'cld.compra_lote_id')
+            ->join('productos as p', 'p.producto_id', '=', 'cld.producto_id')
+            ->where('cld.producto_id', $productoId)
+            ->where('cl.estado', 'ABIERTO')
+            ->where('cld.cantidad', '>', 0)
+            ->when($excluirCompraLoteId !== null, fn ($query) => $query->where('cld.compra_lote_id', '!=', $excluirCompraLoteId))
+            ->lockForUpdate();
+
+        $lotesAnteriores = $consulta->get([
+            'cld.cantidad',
+            'cld.costo_kilo',
+            Schema::hasColumn('compras_lote_detalle', 'costo_total_compra') ? 'cld.costo_total_compra' : DB::raw('NULL as costo_total_compra'),
+            Schema::hasColumn('compras_lote_detalle', 'cantidad_presentacion') ? 'cld.cantidad_presentacion' : DB::raw('NULL as cantidad_presentacion'),
+            Schema::hasColumn('compras_lote_detalle', 'factor_conversion') ? 'cld.factor_conversion' : DB::raw('NULL as factor_conversion'),
+            'p.grupo_venta',
+        ]);
+
+        $cantidadAnterior = (float) $lotesAnteriores->sum('cantidad');
+        $costoAnterior = (float) $lotesAnteriores->sum(
+            fn ($lote) => (float) $lote->cantidad * $this->costoUnitarioLote($lote)
+        );
+        $cantidadTotal = $cantidadAnterior + $cantidadNueva;
+        if ($cantidadTotal <= 0) {
+            return 0;
+        }
+
+        return ceil((($costoAnterior + $costoTotalNuevo) / $cantidadTotal) * 100) / 100;
     }
 
     private function costoUnitarioLote(object $lote): float

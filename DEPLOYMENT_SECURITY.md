@@ -42,7 +42,7 @@ El programador elimina tokens vencidos y genera respaldos diarios, semanales y m
 
 ## Operacion
 
-- El primer acceso como administrador exige configurar un segundo factor TOTP.
+- El acceso como administrador exige el codigo de seguridad enviado por correo, salvo en un dispositivo confiable vigente.
 - Guardar los codigos de recuperacion fuera del servidor.
 - No compartir cuentas entre trabajadores.
 - Revocar y reemplazar inmediatamente cualquier secreto expuesto.

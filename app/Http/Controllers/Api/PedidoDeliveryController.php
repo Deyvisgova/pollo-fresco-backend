@@ -7,6 +7,7 @@ use App\Models\Cliente;
 use App\Models\Pedido;
 use App\Models\PedidoDetalle;
 use App\Models\PedidoPago;
+use App\Services\VentasDiariasService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
@@ -16,6 +17,9 @@ use Illuminate\Validation\Rule;
 
 class PedidoDeliveryController extends Controller
 {
+    public function __construct(private readonly VentasDiariasService $ventasDiarias)
+    {
+    }
     /**
      * Lista pedidos delivery con filtros para vendedor o repartidor.
      */
@@ -31,7 +35,7 @@ class PedidoDeliveryController extends Controller
         }
 
         $query = Pedido::query()
-            ->with(['cliente', 'detalles', 'pagos', 'delivery:usuario_id,nombres,apellidos', 'vendedor:usuario_id,nombres,apellidos'])
+            ->with(['cliente', 'detalles', 'pagos', 'delivery:usuario_id,rol_id,roles_permitidos,nombres,apellidos', 'vendedor:usuario_id,rol_id,roles_permitidos,nombres,apellidos'])
             ->orderByDesc('pedido_id');
 
         if ($rolVista === 'delivery') {
@@ -84,12 +88,17 @@ class PedidoDeliveryController extends Controller
             'fecha_hora_creacion' => ['required', 'date'],
             'detalles' => ['required', 'array', 'min:1'],
             'detalles.*.cantidad' => ['required', 'numeric', 'min:0.01'],
+            'detalles.*.producto_id' => ['nullable', 'integer', 'exists:productos,producto_id'],
             'detalles.*.unidad' => ['required', 'string', 'max:11'],
             'detalles.*.descripcion' => ['required', 'string', 'max:120'],
             'detalles.*.precio_unitario' => ['required', 'numeric', 'min:0'],
+            'detalles.*.presentacion_venta' => ['nullable', 'string', 'max:30'],
+            'detalles.*.cantidad_presentacion' => ['nullable', 'numeric', 'min:0.01'],
+            'detalles.*.factor_conversion' => ['nullable', 'numeric', 'min:0.01'],
         ]);
 
-        $pedido = DB::transaction(function () use ($payload, $request) {
+        try {
+            $pedido = DB::transaction(function () use ($payload, $request) {
             $clienteId = $payload['cliente_id'] ?? null;
 
             if ($clienteId === null && isset($payload['cliente_nuevo'])) {
@@ -128,19 +137,27 @@ class PedidoDeliveryController extends Controller
 
                 PedidoDetalle::create([
                     'pedido_id' => $pedido->pedido_id,
+                    'producto_id' => $detalle['producto_id'] ?? null,
                     'cantidad' => $cantidad,
                     'precio_unitario' => $precioUnitario,
                     'subtotal' => $subtotal,
                     'descripcion' => trim((string) $detalle['descripcion']),
                     'unidad' => strtoupper(trim((string) $detalle['unidad'])),
+                    'presentacion_venta' => $detalle['presentacion_venta'] ?? null,
+                    'cantidad_presentacion' => $detalle['cantidad_presentacion'] ?? null,
+                    'factor_conversion' => $detalle['factor_conversion'] ?? null,
                 ]);
             }
 
             $pedido->total = $total;
             $pedido->save();
+            $this->ventasDiarias->sincronizarPedido((int) $pedido->pedido_id);
 
             return $pedido;
-        });
+            });
+        } catch (\RuntimeException $e) {
+            return response()->json(['message' => $e->getMessage()], 422);
+        }
 
         return response()->json($this->anexarResumenPago($pedido->load(['cliente', 'detalles', 'pagos'])), 201);
     }
@@ -198,20 +215,16 @@ class PedidoDeliveryController extends Controller
             $pedido->save();
 
             if ($pedido->estado_id === 3 || $pedido->estado_id === 5) {
-                $tienePedidoId = Schema::hasColumn('otros_productos_ventas_diarias', 'pedido_id');
-                $tieneOrigen = Schema::hasColumn('otros_productos_ventas_diarias', 'origen');
-
-                if ($tienePedidoId && $tieneOrigen) {
-                    DB::table('otros_productos_ventas_diarias')
-                        ->where('usuario_id', $pedido->vendedor_usuario_id)
-                        ->where('pedido_id', $pedido->pedido_id)
-                        ->where('origen', 'PEDIDO_DELIVERY')
-                        ->whereNull('cerrado_en')
-                        ->delete();
-                }
+                $this->ventasDiarias->anularPedido(
+                    (int) $pedido->pedido_id,
+                    (int) $request->user()->usuario_id,
+                    (string) $pedido->motivo_cancelacion
+                );
 
                 return;
             }
+
+            $this->ventasDiarias->sincronizarPedido((int) $pedido->pedido_id);
 
             if (($payload['estado_pago'] ?? '') === 'PENDIENTE') {
                 return;
@@ -321,7 +334,7 @@ class PedidoDeliveryController extends Controller
         }
 
         $pedidosBase = $this->anexarResumenPagos(Pedido::query()
-            ->with(['cliente', 'detalles', 'pagos', 'delivery:usuario_id,nombres,apellidos', 'vendedor:usuario_id,nombres,apellidos'])
+            ->with(['cliente', 'detalles', 'pagos', 'delivery:usuario_id,rol_id,roles_permitidos,nombres,apellidos', 'vendedor:usuario_id,rol_id,roles_permitidos,nombres,apellidos'])
             ->where('estado_id', '<>', 3)
             ->where(function ($query) {
                 $query
@@ -362,7 +375,7 @@ class PedidoDeliveryController extends Controller
         $hoy = now('America/Lima')->toDateString();
 
         $query = Pedido::query()
-            ->with(['cliente', 'detalles', 'pagos', 'delivery:usuario_id,nombres,apellidos', 'vendedor:usuario_id,nombres,apellidos'])
+            ->with(['cliente', 'detalles', 'pagos', 'delivery:usuario_id,rol_id,roles_permitidos,nombres,apellidos', 'vendedor:usuario_id,rol_id,roles_permitidos,nombres,apellidos'])
             ->where('tipo_pedido', 'DELIVERY')
             ->where('estado_id', 2)
             ->whereDate('fecha_hora_creacion', '<', $hoy);
@@ -705,7 +718,7 @@ class PedidoDeliveryController extends Controller
         $historialPreCargado = null
     ): array {
         $pedidosBase = collect($pedidosBasePreCargados ?? $this->anexarResumenPagos(Pedido::query()
-            ->with(['cliente', 'detalles', 'pagos', 'delivery:usuario_id,nombres,apellidos', 'vendedor:usuario_id,nombres,apellidos'])
+            ->with(['cliente', 'detalles', 'pagos', 'delivery:usuario_id,rol_id,roles_permitidos,nombres,apellidos', 'vendedor:usuario_id,rol_id,roles_permitidos,nombres,apellidos'])
             ->where('cliente_id', $clienteId)
             ->where('estado_id', '<>', 3)
             ->where(function ($query) {

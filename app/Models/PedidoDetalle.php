@@ -16,17 +16,23 @@ class PedidoDetalle extends Model
 
     protected $fillable = [
         'pedido_id',
+        'producto_id',
         'cantidad',
         'precio_unitario',
         'subtotal',
         'descripcion',
         'unidad',
+        'presentacion_venta',
+        'cantidad_presentacion',
+        'factor_conversion',
     ];
 
     protected $casts = [
         'cantidad' => 'decimal:2',
         'precio_unitario' => 'decimal:2',
         'subtotal' => 'decimal:2',
+        'cantidad_presentacion' => 'decimal:2',
+        'factor_conversion' => 'decimal:2',
     ];
 
     public function pedido(): BelongsTo

@@ -2,6 +2,7 @@
 
 namespace App\Services\Facturacion;
 
+use App\Services\VentasDiariasService;
 use DateTime;
 use Greenter\Model\Client\Client;
 use Greenter\Model\Company\Address;
@@ -25,6 +26,10 @@ use RuntimeException;
 
 class FacturacionElectronicaService
 {
+    public function __construct(private readonly VentasDiariasService $ventasDiarias)
+    {
+    }
+
     public function generarXmlFirmado(int $ventaId): array
     {
         [$venta, $detalles] = $this->obtenerVenta($ventaId);
@@ -44,6 +49,19 @@ class FacturacionElectronicaService
                 ? 'XML_GENERADO'
                 : $venta->estado_sunat,
         ]);
+
+        if (
+            in_array($estado, ['ACEPTADO', 'ACEPTADO_CON_OBSERVACIONES'], true)
+            && $venta->codigo_tipo_comprobante === '07'
+            && in_array((string) $venta->nota_motivo_codigo, ['01', '06'], true)
+            && ! empty($venta->venta_referencia_id)
+        ) {
+            $this->ventasDiarias->anularComprobante(
+                (int) $venta->venta_referencia_id,
+                (int) $venta->usuario_id,
+                (string) ($venta->referencia_motivo ?: 'Nota de crédito aceptada')
+            );
+        }
 
         return ['ruta' => $ruta, 'contenido' => $xml, 'nombre' => $documento->getName()];
     }
@@ -388,6 +406,14 @@ class FacturacionElectronicaService
             'respuesta_sunat_codigo' => $codigo,
             'respuesta_sunat_descripcion' => $cdr?->getDescription(),
         ]);
+
+        if ($estado === 'ACEPTADO') {
+            $this->ventasDiarias->anularComprobante(
+                (int) $baja->comprobante_venta_id,
+                (int) ($baja->usuario_id ?? 0),
+                (string) ($baja->motivo ?: 'Comunicación de baja aceptada')
+            );
+        }
 
         return ['estado' => $estado, 'codigo' => $codigo, 'descripcion' => $cdr?->getDescription()];
     }

@@ -3,12 +3,22 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
 class PaginaPublicaController extends Controller
 {
     public function mostrar()
+    {
+        $contenido = Cache::remember('pagina-publica:contenido:v1', now()->addSeconds(60), function () {
+            return $this->contenidoPublicado();
+        });
+
+        return response()->json($contenido);
+    }
+
+    private function contenidoPublicado(): array
     {
         $contenido = $this->contenido();
 
@@ -22,13 +32,13 @@ class PaginaPublicaController extends Controller
         }
 
         foreach (['nosotros', 'productos', 'ofertas', 'clientes', 'contacto'] as $pagina) {
-            $campo = 'banner_' . $pagina . '_url';
+            $campo = 'banner_'.$pagina.'_url';
             if (str_starts_with((string) ($contenido[$campo] ?? ''), 'assets/images/banners-paginas/')) {
                 $contenido[$campo] = '';
             }
         }
 
-        return response()->json($contenido);
+        return $contenido;
     }
 
     public function contenido(): array
@@ -140,7 +150,8 @@ class PaginaPublicaController extends Controller
             ->select('o.*', 'm.cms_multimedia_id as imagen_id')
             ->get()->map(function ($oferta) {
                 $fila = (array) $oferta;
-                $fila['imagen_url'] = $oferta->imagen_id ? url('/api/pagina-publica/multimedia/' . $oferta->imagen_id) : null;
+                $fila['imagen_url'] = $oferta->imagen_id ? url('/api/pagina-publica/multimedia/'.$oferta->imagen_id) : null;
+
                 return $fila;
             })->all();
     }
@@ -163,7 +174,8 @@ class PaginaPublicaController extends Controller
                 $fila['visible'] = (bool) $producto->visible;
                 $fila['orden'] = (int) $producto->orden;
                 $fila['precio_referencia'] = $producto->precio_referencia !== null ? (float) $producto->precio_referencia : null;
-                $fila['imagen_url'] = $producto->imagen_id ? url('/api/pagina-publica/multimedia/' . $producto->imagen_id) : null;
+                $fila['imagen_url'] = $producto->imagen_id ? url('/api/pagina-publica/multimedia/'.$producto->imagen_id) : null;
+
                 return $fila;
             })->all();
     }

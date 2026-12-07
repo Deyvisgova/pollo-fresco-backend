@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Models\Pedido;
 use App\Services\Facturacion\CorrelativoComprobanteService;
 use App\Services\Facturacion\FacturacionElectronicaService;
+use App\Services\VentasDiariasService;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -17,7 +18,8 @@ class VentaController extends Controller
 {
     public function __construct(
         private readonly CorrelativoComprobanteService $correlativos,
-        private readonly FacturacionElectronicaService $facturacionElectronica
+        private readonly FacturacionElectronicaService $facturacionElectronica,
+        private readonly VentasDiariasService $ventasDiarias
     ) {
     }
 
@@ -39,6 +41,9 @@ class VentaController extends Controller
         $this->autorizarFacturacion(request());
         try {
             return response()->json($this->facturacionElectronica->enviar($ventaId));
+        } catch (\RuntimeException $e) {
+            DB::rollBack();
+            return response()->json(['message' => $e->getMessage()], 422);
         } catch (\Throwable $e) {
             return response()->json(['message' => $e->getMessage()], 422);
         }
@@ -279,6 +284,10 @@ class VentaController extends Controller
             'detalles.*.unidad' => ['required', 'string', 'max:10'],
             'detalles.*.cantidad' => ['required', 'numeric', 'gt:0'],
             'detalles.*.precio_unitario' => ['required', 'numeric', 'gt:0'],
+            'detalles.*.producto_id' => ['nullable', 'integer', 'exists:productos,producto_id'],
+            'detalles.*.presentacion_venta' => ['nullable', 'string', 'max:30'],
+            'detalles.*.cantidad_presentacion' => ['nullable', 'numeric', 'gt:0'],
+            'detalles.*.factor_conversion' => ['nullable', 'numeric', 'gt:0'],
         ]);
 
         if ($validator->fails()) {
@@ -347,6 +356,10 @@ class VentaController extends Controller
                     'valor_venta' => round($cantidad * $precio, 2),
                     'igv' => 0,
                     'total_impuestos' => 0,
+                    'producto_id' => $detalle['producto_id'] ?? null,
+                    'presentacion_venta' => $detalle['presentacion_venta'] ?? null,
+                    'cantidad_presentacion' => $detalle['cantidad_presentacion'] ?? null,
+                    'factor_conversion' => $detalle['factor_conversion'] ?? null,
                 ];
             })
             ->values();
@@ -409,8 +422,12 @@ class VentaController extends Controller
             foreach ($detalles as $detalle) {
                 DB::table('venta_detalle')->insert([
                     'comprobante_venta_id' => $ventaId,
+                    'producto_id' => $detalle['producto_id'],
                     'descripcion' => $detalle['descripcion'],
                     'unidad' => $detalle['unidad'],
+                    'presentacion_venta' => $detalle['presentacion_venta'],
+                    'cantidad_presentacion' => $detalle['cantidad_presentacion'],
+                    'factor_conversion' => $detalle['factor_conversion'],
                     'cantidad' => $detalle['cantidad'],
                     'precio_unitario' => $detalle['precio_unitario'],
                     'codigo_unidad' => $detalle['codigo_unidad'],
@@ -422,6 +439,8 @@ class VentaController extends Controller
                     'total_linea' => $detalle['total_linea'],
                 ]);
             }
+
+            $this->ventasDiarias->sincronizarComprobante((int) $ventaId);
 
             DB::commit();
         } catch (\Throwable $e) {
@@ -435,6 +454,41 @@ class VentaController extends Controller
         $venta = DB::table('ventas')->where('comprobante_venta_id', $ventaId)->first();
 
         return response()->json($venta, 201);
+    }
+
+    public function anularInterno(Request $request, int $ventaId)
+    {
+        $this->autorizarFacturacion($request);
+        $datos = $request->validate(['motivo' => ['required', 'string', 'max:250']]);
+
+        try {
+            DB::transaction(function () use ($ventaId, $request, $datos) {
+                $venta = DB::table('ventas')->where('comprobante_venta_id', $ventaId)->lockForUpdate()->first();
+                abort_unless($venta, 404, 'Comprobante no encontrado.');
+                abort_if(in_array($venta->estado_sunat, ['ACEPTADO', 'ACEPTADO_CON_OBSERVACIONES', 'BAJA_EN_PROCESO'], true), 409,
+                    'El comprobante ya fue procesado por SUNAT. Usa nota de crédito o comunicación de baja.');
+
+                if ($venta->anulado_en || $venta->estado_sunat === 'ANULADO') return;
+                DB::table('ventas')->where('comprobante_venta_id', $ventaId)->update([
+                    'estado_sunat' => 'ANULADO',
+                    'anulado_en' => now('America/Lima'),
+                    'anulado_por' => $request->user()?->usuario_id,
+                    'motivo_anulacion' => trim($datos['motivo']),
+                ]);
+                $this->ventasDiarias->anularComprobante(
+                    $ventaId,
+                    $request->user()?->usuario_id,
+                    trim($datos['motivo'])
+                );
+            });
+        } catch (\Symfony\Component\HttpKernel\Exception\HttpException $e) {
+            throw $e;
+        } catch (\Throwable $e) {
+            report($e);
+            return response()->json(['message' => 'No se pudo anular el comprobante.'], 500);
+        }
+
+        return response()->json(['message' => 'Comprobante anulado y Ventas diarias actualizada.']);
     }
 
     public function prepararDesdePedido(Request $request, Pedido $pedido)
