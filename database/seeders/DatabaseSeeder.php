@@ -29,9 +29,8 @@ class DatabaseSeeder extends Seeder
         foreach ([
             1 => 'PENDIENTE',
             2 => 'ENTREGADO',
-            3 => 'CANCELADO',
-            4 => 'EN_RUTA',
             5 => 'NO_ENTREGADO',
+            6 => 'ENTREGA_PARCIAL',
         ] as $estadoId => $nombre) {
             DB::table('pedido_estados')->updateOrInsert(
                 ['estado_id' => $estadoId],

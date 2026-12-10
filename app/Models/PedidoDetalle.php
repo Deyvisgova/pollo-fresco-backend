@@ -17,7 +17,9 @@ class PedidoDetalle extends Model
     protected $fillable = [
         'pedido_id',
         'producto_id',
+        'clasificacion_huevo_id',
         'cantidad',
+        'cantidad_entregada',
         'precio_unitario',
         'subtotal',
         'descripcion',
@@ -29,6 +31,7 @@ class PedidoDetalle extends Model
 
     protected $casts = [
         'cantidad' => 'decimal:2',
+        'cantidad_entregada' => 'decimal:4',
         'precio_unitario' => 'decimal:2',
         'subtotal' => 'decimal:2',
         'cantidad_presentacion' => 'decimal:2',

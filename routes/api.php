@@ -31,6 +31,7 @@ Route::prefix('auth')->group(function () {
 
     Route::middleware(['auth:sanctum', 'active'])->group(function () {
         Route::get('/me', [AuthController::class, 'me']);
+        Route::post('/switch-role', [AuthController::class, 'switchRole'])->middleware('throttle:10,1');
         Route::put('/change-password', [AuthController::class, 'changePassword'])->middleware('throttle:5,1');
         Route::post('/logout', [AuthController::class, 'logout']);
     });
@@ -52,8 +53,8 @@ Route::get('mantenimiento/google-drive/callback', [MantenimientoController::clas
 Route::middleware(['auth:sanctum', 'active'])->group(function () {
     Route::get('/user', fn (Request $request) => $request->user());
 
-    // La consulta de pedidos la usan vendedor, administrador y delivery.
-    Route::middleware('role:admin,vendor,delivery')->group(function () {
+    // El historial de pedidos solo lo consultan administrador y delivery.
+    Route::middleware('role:admin,delivery')->group(function () {
         Route::get('pedidos-delivery', [PedidoDeliveryController::class, 'index']);
     });
 
@@ -72,6 +73,7 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
         Route::delete('entregas-proveedor-borradores/{usuarioId}/{borradorId}/lineas/{lineaIndice}', [EntregaProveedorController::class, 'eliminarLineaBorrador']);
         Route::delete('entregas-proveedor-borradores/{usuarioId}/{borradorId}', [EntregaProveedorController::class, 'eliminarTarjetaBorrador']);
         Route::get('otros-productos/productos', [OtrosProductosController::class, 'productosIndex']);
+        Route::get('otros-productos/clasificaciones-huevo', [OtrosProductosController::class, 'clasificacionesHuevoIndex']);
         Route::get('otros-productos/stock-disponible', [OtrosProductosController::class, 'stockDisponible']);
         Route::get('otros-productos/ventas-diarias', [OtrosProductosController::class, 'ventasDiariasEstado']);
         Route::put('otros-productos/ventas-diarias', [OtrosProductosController::class, 'ventasDiariasGuardar']);
@@ -86,6 +88,7 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
     // Operaciones exclusivas del repartidor y del administrador.
     Route::middleware('role:admin,delivery')->group(function () {
         Route::get('pedidos-delivery/cobros-atrasados', [PedidoDeliveryController::class, 'cobrosAtrasadosDelivery']);
+        Route::post('pedidos-delivery/cobros-atrasados/clientes/{cliente}/pagos', [PedidoDeliveryController::class, 'registrarCobroAtrasadoDelivery']);
         Route::post('pedidos-delivery/{pedido}/pagos', [PedidoDeliveryController::class, 'registrarPago']);
         Route::patch('pedidos-delivery/{pedido}/pagos/{pago}/vuelto-entregado', [PedidoDeliveryController::class, 'confirmarVueltoEntregado']);
         Route::patch('pedidos-delivery/{pedido}/gestion', [PedidoDeliveryController::class, 'gestionarEstadoPago']);
@@ -95,6 +98,7 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
 
     Route::middleware('role:admin')->group(function () {
         Route::get('cuentas-por-cobrar', [PedidoDeliveryController::class, 'cuentasPorCobrar']);
+        Route::get('cuentas-por-cobrar/clientes/{cliente}', [PedidoDeliveryController::class, 'cuentaPorCobrarCliente']);
         Route::post('cuentas-por-cobrar/clientes/{cliente}/pagos', [PedidoDeliveryController::class, 'registrarPagoCliente']);
         Route::apiResource('usuarios', UsuariosController::class);
 

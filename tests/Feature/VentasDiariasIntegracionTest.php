@@ -210,7 +210,7 @@ class VentasDiariasIntegracionTest extends TestCase
 
         $this->postJson('/api/otros-productos/ventas-diarias/cerrar', ['fecha' => $fecha])->assertOk();
         $this->patchJson("/api/pedidos-delivery/{$pedido}/gestion", [
-            'estado_id' => 3, 'motivo_cancelacion' => 'Cliente canceló después del cierre',
+            'estado_id' => 5, 'motivo_cancelacion' => 'Cliente canceló después del cierre',
             'estado_pago' => 'PENDIENTE', 'monto_recibido' => 0, 'pago_parcial' => 0,
         ])->assertOk();
 
@@ -260,7 +260,10 @@ class VentasDiariasIntegracionTest extends TestCase
     private function crearProducto(string $grupo): int
     {
         return DB::table('productos')->insertGetId([
-            'nombre' => $grupo . ' PRUEBA ' . bin2hex(random_bytes(3)), 'activo' => 1, 'grupo_venta' => $grupo,
+            'nombre' => $grupo . ' PRUEBA ' . bin2hex(random_bytes(3)),
+            'activo' => 1,
+            'grupo_venta' => $grupo,
+            'precio_venta_kg' => $grupo === 'CONGELADO' ? 10 : null,
         ]);
     }
 

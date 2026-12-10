@@ -22,12 +22,28 @@ class VentasDiariasService
         }
 
         if (in_array((int) $pedido->estado_id, [3, 5], true)) {
-            $this->anularPedido($pedidoId, (int) $pedido->vendedor_usuario_id, (string) ($pedido->motivo_cancelacion ?: 'Pedido cancelado'));
+            $this->anularPedido($pedidoId, (int) $pedido->vendedor_usuario_id, (string) ($pedido->motivo_cancelacion ?: 'Pedido no entregado'));
 
             return;
         }
 
         $detalles = DB::table('pedido_detalle')->where('pedido_id', $pedidoId)->orderBy('pedido_detalle_id')->get();
+        if ((int) $pedido->estado_id === 6) {
+            $detalles = $detalles
+                ->map(function ($detalle) {
+                    $cantidad = round((float) ($detalle->cantidad_entregada ?? 0), 4);
+                    $detalle->cantidad = $cantidad;
+                    $detalle->subtotal = round($cantidad * (float) $detalle->precio_unitario, 2);
+
+                    if (! empty($detalle->factor_conversion) && (float) $detalle->factor_conversion > 0) {
+                        $detalle->cantidad_presentacion = round($cantidad / (float) $detalle->factor_conversion, 4);
+                    }
+
+                    return $detalle;
+                })
+                ->filter(fn ($detalle) => (float) $detalle->cantidad > 0)
+                ->values();
+        }
         $this->sincronizarOrigen(
             'PEDIDO_DELIVERY',
             $pedidoId,
@@ -120,7 +136,7 @@ class VentasDiariasService
      * Reserva el stock real de una venta en el mismo momento en que se registra.
      * Si la venta ya estaba reservada con la misma cantidad, no descuenta dos veces.
      */
-    public function reservarStockVenta(int $ventaId, int $productoId, float $cantidadNecesaria): array
+    public function reservarStockVenta(int $ventaId, int $productoId, float $cantidadNecesaria, ?int $clasificacionHuevoId = null): array
     {
         $cantidadNecesaria = round($cantidadNecesaria, 4);
         $consumosActuales = DB::table('otros_productos_venta_lotes_consumos')
@@ -150,6 +166,10 @@ class VentasDiariasService
             ->where('cld.producto_id', $productoId)
             ->where('cld.cantidad', '>', 0)
             ->where('cl.estado', 'ABIERTO')
+            ->when($this->columnaDisponible('compras_lote_detalle', 'clasificacion_huevo_id') && $clasificacionHuevoId !== null,
+                fn ($query) => $query->where('cld.clasificacion_huevo_id', $clasificacionHuevoId))
+            ->when($this->columnaDisponible('compras_lote_detalle', 'clasificacion_huevo_id') && $clasificacionHuevoId === null,
+                fn ($query) => $query->whereNull('cld.clasificacion_huevo_id'))
             ->orderBy('cl.fecha_ingreso')
             ->orderBy('cld.compra_lote_detalle_id')
             ->lockForUpdate()
@@ -285,6 +305,7 @@ class VentasDiariasService
                     'origen_clave' => "{$origen}:{$origenId}:{$fila['detalle_id']}",
                     'estado' => 'ACTIVA',
                     'producto_id' => $fila['producto_id'],
+                    'clasificacion_huevo_id' => $fila['clasificacion_huevo_id'],
                     'compra_lote_detalle_id' => null,
                     'cantidad' => $fila['cantidad'],
                     'presentacion_venta' => $fila['presentacion_venta'],
@@ -298,7 +319,12 @@ class VentasDiariasService
                     'cerrado_en' => null,
                     'creado_en' => now('America/Lima'),
                 ]);
-                $consumos = $this->reservarStockVenta($ventaId, (int) $fila['producto_id'], (float) $fila['cantidad']);
+                $consumos = $this->reservarStockVenta(
+                    $ventaId,
+                    (int) $fila['producto_id'],
+                    (float) $fila['cantidad'],
+                    $fila['clasificacion_huevo_id']
+                );
                 DB::table('otros_productos_ventas_diarias')
                     ->where('venta_op_diaria_id', $ventaId)
                     ->update(['compra_lote_detalle_id' => $consumos[0]['compra_lote_detalle_id'] ?? null]);
@@ -334,6 +360,9 @@ class VentasDiariasService
             'detalle_id' => (int) $detalle->{$campoDetalleId},
             'producto_id' => (int) $producto->producto_id,
             'grupo_venta' => $producto->grupo_venta,
+            'clasificacion_huevo_id' => $producto->grupo_venta === 'HUEVOS' && ! empty($detalle->clasificacion_huevo_id)
+                ? (int) $detalle->clasificacion_huevo_id
+                : null,
             'cantidad' => $cantidad,
             'precio' => $precio,
             'total' => $total,

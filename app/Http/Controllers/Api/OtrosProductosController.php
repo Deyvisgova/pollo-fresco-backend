@@ -5,8 +5,10 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Services\VentasDiariasService;
 use Carbon\Carbon;
+use Illuminate\Database\QueryException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Validator;
 
@@ -35,12 +37,50 @@ class OtrosProductosController extends Controller
         'JAVA' => 360,
     ];
 
+    public function clasificacionesHuevoIndex(Request $request)
+    {
+        $productoId = (int) $request->query('producto_id', 0);
+        if ($productoId <= 0) {
+            $productoId = (int) (DB::table('productos')
+                ->where('grupo_venta', 'HUEVOS')
+                ->where('nombre', 'Huevos')
+                ->value('producto_id') ?? 0);
+        }
+
+        if ($productoId <= 0) {
+            return response()->json([]);
+        }
+
+        $clasificaciones = DB::table('clasificaciones_huevo')
+                ->where('producto_id', $productoId)
+                ->where('activo', 1)
+                ->orderBy('clasificacion_huevo_id')
+                ->get([
+                    'clasificacion_huevo_id as id',
+                    'producto_id',
+                    'codigo',
+                    'nombre',
+                ]);
+
+        $clasificaciones->each(function ($clasificacion) {
+            $precios = DB::table('clasificaciones_huevo_precios')
+                ->where('clasificacion_huevo_id', $clasificacion->id)
+                ->where('activo', 1)
+                ->pluck('precio_venta', 'presentacion');
+            $clasificacion->precios_presentacion = $precios;
+            $clasificacion->precio_venta = $precios['UNIDAD'] ?? null;
+        });
+
+        return response()->json($clasificaciones);
+    }
+
     public function lotesIndex(Request $request)
     {
 
         $lotes = DB::table('compras_lote as cl')
             ->join('compras_lote_detalle as cld', 'cl.compra_lote_id', '=', 'cld.compra_lote_id')
             ->join('productos as p', 'cld.producto_id', '=', 'p.producto_id')
+            ->leftJoin('clasificaciones_huevo as ch', 'ch.clasificacion_huevo_id', '=', 'cld.clasificacion_huevo_id')
             ->leftJoin('proveedores as pr', 'cl.proveedor_id', '=', 'pr.proveedor_id')
             ->select([
                 'cl.compra_lote_id',
@@ -51,6 +91,8 @@ class OtrosProductosController extends Controller
                 'cl.estado',
                 'p.producto_id',
                 'p.nombre as producto_nombre',
+                'cld.clasificacion_huevo_id',
+                'ch.nombre as clasificacion_huevo_nombre',
                 'cld.cantidad',
                 Schema::hasColumn('compras_lote_detalle', 'presentacion_ingreso') ? 'cld.presentacion_ingreso' : DB::raw('NULL as presentacion_ingreso'),
                 Schema::hasColumn('compras_lote_detalle', 'cantidad_presentacion') ? 'cld.cantidad_presentacion' : DB::raw('NULL as cantidad_presentacion'),
@@ -90,6 +132,7 @@ class OtrosProductosController extends Controller
                 'p.producto_id as id',
                 'p.nombre',
                 'p.grupo_venta',
+                'p.precio_venta_kg',
                 'p.activo',
                 DB::raw('COALESCE(stock_abierto.stock_disponible, 0) as stock_disponible')
             )
@@ -114,6 +157,7 @@ class OtrosProductosController extends Controller
         $validator = Validator::make($request->all(), [
             'nombre' => ['required', 'string', 'max:80'],
             'grupo_venta' => ['required', 'in:POLLO_GALLINA,HUEVOS,CONGELADO,OTROS'],
+            'precio_venta_kg' => ['nullable', 'numeric', 'min:0'],
             'activo' => ['nullable', 'boolean'],
         ]);
 
@@ -123,10 +167,14 @@ class OtrosProductosController extends Controller
 
         $nombre = mb_strtoupper(trim((string) $request->input('nombre')), 'UTF-8');
         $grupoVenta = strtoupper((string) $request->input('grupo_venta'));
+        $precioVentaKg = $grupoVenta === 'CONGELADO' && $request->filled('precio_venta_kg')
+            ? (float) $request->input('precio_venta_kg')
+            : null;
         $activo = $request->has('activo') ? (int) $request->boolean('activo') : 1;
         $productoId = DB::table('productos')->insertGetId([
             'nombre' => $nombre,
             'grupo_venta' => $grupoVenta,
+            'precio_venta_kg' => $precioVentaKg,
             'activo' => $activo,
         ]);
 
@@ -134,6 +182,7 @@ class OtrosProductosController extends Controller
             'id' => $productoId,
             'nombre' => $nombre,
             'grupo_venta' => $grupoVenta,
+            'precio_venta_kg' => $precioVentaKg,
             'activo' => $activo,
         ], 201);
     }
@@ -143,6 +192,7 @@ class OtrosProductosController extends Controller
         $validator = Validator::make($request->all(), [
             'nombre' => ['required', 'string', 'max:80'],
             'grupo_venta' => ['required', 'in:POLLO_GALLINA,HUEVOS,CONGELADO,OTROS'],
+            'precio_venta_kg' => ['nullable', 'numeric', 'min:0'],
             'activo' => ['nullable', 'boolean'],
         ]);
 
@@ -157,6 +207,9 @@ class OtrosProductosController extends Controller
 
         $nombre = trim($request->input('nombre'));
         $grupoVenta = strtoupper((string) $request->input('grupo_venta'));
+        $precioVentaKg = $grupoVenta === 'CONGELADO' && $request->filled('precio_venta_kg')
+            ? (float) $request->input('precio_venta_kg')
+            : null;
         $activo = $request->has('activo') ? (int) $request->boolean('activo') : (int) $producto->activo;
 
         DB::table('productos')
@@ -164,6 +217,7 @@ class OtrosProductosController extends Controller
             ->update([
                 'nombre' => $nombre,
                 'grupo_venta' => $grupoVenta,
+                'precio_venta_kg' => $precioVentaKg,
                 'activo' => $activo,
             ]);
 
@@ -171,6 +225,7 @@ class OtrosProductosController extends Controller
             'id' => $productoId,
             'nombre' => $nombre,
             'grupo_venta' => $grupoVenta,
+            'precio_venta_kg' => $precioVentaKg,
             'activo' => $activo,
         ]);
     }
@@ -182,9 +237,20 @@ class OtrosProductosController extends Controller
             return response()->json(['message' => 'Producto no encontrado'], 404);
         }
 
-        DB::table('productos')
-            ->where('producto_id', $productoId)
-            ->delete();
+        try {
+            DB::table('productos')
+                ->where('producto_id', $productoId)
+                ->delete();
+        } catch (QueryException $exception) {
+            Log::warning('Producto no eliminado porque tiene registros relacionados.', [
+                'producto_id' => $productoId,
+                'exception' => $exception->getMessage(),
+            ]);
+
+            return response()->json([
+                'message' => 'No se puede eliminar porque el producto tiene lotes o ventas asociados.',
+            ], 409);
+        }
 
         return response()->json([
             'id' => $productoId,
@@ -201,8 +267,11 @@ class OtrosProductosController extends Controller
             'costo_kilo' => ['required', 'numeric', 'min:0'],
             'costo_total_compra' => ['nullable', 'numeric', 'min:0'],
             'precio_venta' => ['required', 'numeric', 'min:0'],
+            'precios_presentacion' => ['nullable', 'array'],
+            'precios_presentacion.*' => ['nullable', 'numeric', 'min:0'],
             'presentacion_ingreso' => ['nullable', 'string', 'max:30'],
             'cantidad_presentacion' => ['nullable', 'numeric', 'min:0.01'],
+            'clasificacion_huevo_id' => ['nullable', 'integer', 'exists:clasificaciones_huevo,clasificacion_huevo_id'],
             'codigo_comprobante' => ['required', 'string', 'max:50'],
             'fecha_ingreso' => ['required', 'date'],
             'proveedor_id' => ['required', 'integer', 'exists:proveedores,proveedor_id'],
@@ -222,6 +291,7 @@ class OtrosProductosController extends Controller
         $costoKilo = (float) $request->input('costo_kilo');
         $costoTotalCompra = $request->filled('costo_total_compra') ? (float) $request->input('costo_total_compra') : null;
         $precioVenta = (float) $request->input('precio_venta');
+        $preciosPresentacion = (array) $request->input('precios_presentacion', []);
         $codigoComprobante = trim((string) $request->input('codigo_comprobante'));
         $fecha = $request->input('fecha_ingreso');
         $proveedorId = (int) $request->input('proveedor_id');
@@ -232,6 +302,21 @@ class OtrosProductosController extends Controller
         }
 
         $esHuevo = ($producto->grupo_venta ?? '') === 'HUEVOS';
+        try {
+            $clasificacionHuevoId = $esHuevo
+                ? $this->validarClasificacionHuevo($producto, $request->input('clasificacion_huevo_id'))
+                : null;
+        } catch (\InvalidArgumentException $e) {
+            return response()->json(['message' => $e->getMessage()], 422);
+        }
+        if ($esHuevo) {
+            foreach (array_keys(self::PRESENTACIONES_HUEVO) as $presentacion) {
+                if (!array_key_exists($presentacion, $preciosPresentacion) || $preciosPresentacion[$presentacion] === null || $preciosPresentacion[$presentacion] === '') {
+                    return response()->json(['message' => 'Completa el precio de cada presentación del huevo.'], 422);
+                }
+            }
+            $precioVenta = (float) $preciosPresentacion['UNIDAD'];
+        }
         $presentacionIngreso = $esHuevo ? strtoupper((string) $request->input('presentacion_ingreso', 'UNIDAD')) : null;
         $factorConversion = $esHuevo ? $this->factorPresentacionHuevo($presentacionIngreso) : null;
         if ($esHuevo && $factorConversion === null) {
@@ -251,7 +336,7 @@ class OtrosProductosController extends Controller
 
         DB::beginTransaction();
         try {
-            $precioMinimo = $this->precioMinimoSinPerdida($productoId, $cantidad, $costoTotalCompra);
+            $precioMinimo = $this->precioMinimoSinPerdida($productoId, $cantidad, $costoTotalCompra, null, $clasificacionHuevoId);
             if ($precioVenta + 0.0001 < $precioMinimo) {
                 throw new \DomainException('El precio de venta no puede ser menor a S/ ' . number_format($precioMinimo, 2) . ' para evitar pérdidas.');
             }
@@ -268,6 +353,7 @@ class OtrosProductosController extends Controller
             $detalle = [
                 'compra_lote_id' => $compraLoteId,
                 'producto_id' => $productoId,
+                'clasificacion_huevo_id' => $clasificacionHuevoId,
                 'cantidad' => $cantidad,
                 'costo_kilo' => $costoKilo,
                 'precio_venta' => $precioVenta,
@@ -288,6 +374,32 @@ class OtrosProductosController extends Controller
 
             DB::table('compras_lote_detalle')->insert($detalle);
 
+            if ($esHuevo) {
+                foreach ($preciosPresentacion as $presentacion => $precio) {
+                    if (!array_key_exists($presentacion, self::PRESENTACIONES_HUEVO)) {
+                        continue;
+                    }
+                    DB::table('clasificaciones_huevo_precios')->updateOrInsert(
+                        [
+                            'clasificacion_huevo_id' => $clasificacionHuevoId,
+                            'presentacion' => $presentacion,
+                        ],
+                        [
+                            'precio_venta' => (float) $precio,
+                            'activo' => 1,
+                            'updated_at' => now(),
+                            'created_at' => now(),
+                        ]
+                    );
+                }
+            }
+
+            if (($producto->grupo_venta ?? '') === 'CONGELADO') {
+                DB::table('productos')
+                    ->where('producto_id', $productoId)
+                    ->update(['precio_venta_kg' => $precioVenta]);
+            }
+
             DB::commit();
         } catch (\DomainException $e) {
             DB::rollBack();
@@ -303,6 +415,7 @@ class OtrosProductosController extends Controller
             'fecha_ingreso' => $fecha,
             'producto_id' => $productoId,
             'producto_nombre' => $producto->nombre,
+            'clasificacion_huevo_id' => $clasificacionHuevoId,
             'cantidad' => $cantidad,
             'presentacion_ingreso' => $presentacionIngreso,
             'cantidad_presentacion' => $cantidadPresentacion,
@@ -310,6 +423,7 @@ class OtrosProductosController extends Controller
             'costo_kilo' => $costoKilo,
             'costo_total_compra' => $costoTotalCompra,
             'precio_venta' => $precioVenta,
+            'precios_presentacion' => $esHuevo ? $preciosPresentacion : [],
             'codigo_comprobante' => $codigoComprobante,
             'creado_en' => now()->toDateTimeString(),
             'estado' => 'ABIERTO',
@@ -325,9 +439,10 @@ class OtrosProductosController extends Controller
             'cantidad' => ['required', 'numeric', 'min:0.01'],
             'costo_kilo' => ['required', 'numeric', 'min:0'],
             'costo_total_compra' => ['nullable', 'numeric', 'min:0'],
-            'precio_venta' => ['required', 'numeric', 'min:0'],
+            'precio_venta' => ['nullable', 'numeric', 'min:0'],
             'presentacion_ingreso' => ['nullable', 'string', 'max:30'],
             'cantidad_presentacion' => ['nullable', 'numeric', 'min:0.01'],
+            'clasificacion_huevo_id' => ['nullable', 'integer', 'exists:clasificaciones_huevo,clasificacion_huevo_id'],
             'codigo_comprobante' => ['required', 'string', 'max:50'],
             'fecha_ingreso' => ['required', 'date'],
             'proveedor_id' => ['required', 'integer', 'exists:proveedores,proveedor_id'],
@@ -361,6 +476,13 @@ class OtrosProductosController extends Controller
         }
 
         $esHuevo = ($producto->grupo_venta ?? '') === 'HUEVOS';
+        try {
+            $clasificacionHuevoId = $esHuevo
+                ? $this->validarClasificacionHuevo($producto, $request->input('clasificacion_huevo_id'))
+                : null;
+        } catch (\InvalidArgumentException $e) {
+            return response()->json(['message' => $e->getMessage()], 422);
+        }
         $presentacionIngreso = $esHuevo ? strtoupper((string) $request->input('presentacion_ingreso', 'UNIDAD')) : null;
         $factorConversion = $esHuevo ? $this->factorPresentacionHuevo($presentacionIngreso) : null;
         if ($esHuevo && $factorConversion === null) {
@@ -376,7 +498,7 @@ class OtrosProductosController extends Controller
 
         DB::beginTransaction();
         try {
-            $precioMinimo = $this->precioMinimoSinPerdida($productoId, $cantidad, $costoTotalCompra, $compraLoteId);
+            $precioMinimo = $this->precioMinimoSinPerdida($productoId, $cantidad, $costoTotalCompra, $compraLoteId, $clasificacionHuevoId);
             if ($precioVenta + 0.0001 < $precioMinimo) {
                 throw new \DomainException('El precio de venta no puede ser menor a S/ ' . number_format($precioMinimo, 2) . ' para evitar pérdidas.');
             }
@@ -391,6 +513,7 @@ class OtrosProductosController extends Controller
 
             $detallePayload = [
                 'producto_id' => $productoId,
+                'clasificacion_huevo_id' => $clasificacionHuevoId,
                 'cantidad' => $cantidad,
                 'costo_kilo' => $costoKilo,
                 'precio_venta' => $precioVenta,
@@ -420,6 +543,32 @@ class OtrosProductosController extends Controller
                 ]);
             }
 
+            if (($producto->grupo_venta ?? '') === 'CONGELADO') {
+                DB::table('productos')
+                    ->where('producto_id', $productoId)
+                    ->update(['precio_venta_kg' => $precioVenta]);
+            }
+
+            if ($esHuevo) {
+                foreach ((array) $request->input('precios_presentacion', []) as $presentacion => $precio) {
+                    if (!array_key_exists($presentacion, self::PRESENTACIONES_HUEVO) || $precio === null || $precio === '') {
+                        continue;
+                    }
+                    DB::table('clasificaciones_huevo_precios')->updateOrInsert(
+                        [
+                            'clasificacion_huevo_id' => $clasificacionHuevoId,
+                            'presentacion' => $presentacion,
+                        ],
+                        [
+                            'precio_venta' => (float) $precio,
+                            'activo' => 1,
+                            'updated_at' => now(),
+                            'created_at' => now(),
+                        ]
+                    );
+                }
+            }
+
             DB::commit();
         } catch (\DomainException $e) {
             DB::rollBack();
@@ -439,6 +588,7 @@ class OtrosProductosController extends Controller
             'fecha_ingreso' => $fecha,
             'producto_id' => $productoId,
             'producto_nombre' => $producto->nombre,
+            'clasificacion_huevo_id' => $clasificacionHuevoId,
             'cantidad' => $cantidad,
             'presentacion_ingreso' => $presentacionIngreso,
             'cantidad_presentacion' => $cantidadPresentacion,
@@ -507,6 +657,7 @@ class OtrosProductosController extends Controller
         $columnasBase = [
             'opvd.venta_op_diaria_id',
             'opvd.producto_id',
+            'opvd.clasificacion_huevo_id',
             'opvd.compra_lote_detalle_id',
             'opvd.cantidad',
             Schema::hasColumn('otros_productos_ventas_diarias', 'presentacion_venta') ? 'opvd.presentacion_venta' : DB::raw('NULL as presentacion_venta'),
@@ -523,6 +674,7 @@ class OtrosProductosController extends Controller
             'opvd.motivo_anulacion',
             'p.nombre as producto_nombre',
             'p.grupo_venta',
+            'ch.nombre as clasificacion_huevo_nombre',
             DB::raw("COALESCE(NULLIF(u.name, ''), NULLIF(u.usuario, ''), u.email, 'Usuario') as usuario_nombre"),
         ];
 
@@ -534,6 +686,7 @@ class OtrosProductosController extends Controller
 
         $filasQuery = DB::table('otros_productos_ventas_diarias as opvd')
             ->join('productos as p', 'p.producto_id', '=', 'opvd.producto_id')
+            ->leftJoin('clasificaciones_huevo as ch', 'ch.clasificacion_huevo_id', '=', 'opvd.clasificacion_huevo_id')
             ->leftJoin('users as u', 'u.id', '=', 'opvd.usuario_id')
             ->select($columnasConOrigen)
             ->whereDate('opvd.fecha_hora', $fecha);
@@ -551,7 +704,7 @@ class OtrosProductosController extends Controller
                         ->orWhereNull('opvd.origen')
                         ->orWhere('opvd.origen', '!=', 'PEDIDO_DELIVERY')
                         ->orWhereNull('pd.estado_id')
-                        ->orWhere('pd.estado_id', '!=', 3);
+                        ->orWhereNotIn('pd.estado_id', [3, 5]);
                 });
         }
 
@@ -561,9 +714,11 @@ class OtrosProductosController extends Controller
 
         $cierresHistoricosQuery = DB::table('otros_productos_ventas_diarias as opvd')
             ->join('productos as p', 'p.producto_id', '=', 'opvd.producto_id')
+            ->leftJoin('clasificaciones_huevo as ch', 'ch.clasificacion_huevo_id', '=', 'opvd.clasificacion_huevo_id')
             ->select([
                 'opvd.venta_op_diaria_id',
                 'opvd.producto_id',
+                'opvd.clasificacion_huevo_id',
                 'opvd.cantidad',
                 Schema::hasColumn('otros_productos_ventas_diarias', 'presentacion_venta') ? 'opvd.presentacion_venta' : DB::raw('NULL as presentacion_venta'),
                 Schema::hasColumn('otros_productos_ventas_diarias', 'cantidad_presentacion') ? 'opvd.cantidad_presentacion' : DB::raw('NULL as cantidad_presentacion'),
@@ -581,6 +736,7 @@ class OtrosProductosController extends Controller
                 'opvd.motivo_anulacion',
                 'p.nombre as producto_nombre',
                 'p.grupo_venta',
+                'ch.nombre as clasificacion_huevo_nombre',
             ])
             ->whereNotNull('opvd.cerrado_en')
             ->whereNotNull('opvd.fecha_hora');
@@ -622,6 +778,8 @@ class OtrosProductosController extends Controller
                         'fecha_hora' => $row->fecha_hora,
                         'producto_id' => $row->producto_id,
                         'producto_nombre' => $row->producto_nombre,
+                        'clasificacion_huevo_id' => $row->clasificacion_huevo_id,
+                        'clasificacion_huevo_nombre' => $row->clasificacion_huevo_nombre,
                         'grupo_venta' => $row->grupo_venta,
                         'cantidad' => (float) $row->cantidad,
                         'presentacion_venta' => $row->presentacion_venta,
@@ -665,6 +823,7 @@ class OtrosProductosController extends Controller
             'filas.*.producto_id' => ['required', 'integer', 'exists:productos,producto_id'],
             'filas.*.cantidad' => ['required', 'numeric', 'min:0.01'],
             'filas.*.precio' => ['required', 'numeric', 'min:0'],
+            'filas.*.clasificacion_huevo_id' => ['nullable', 'integer', 'exists:clasificaciones_huevo,clasificacion_huevo_id'],
             'filas.*.presentacion_venta' => ['nullable', 'string', 'max:30'],
             'filas.*.cantidad_presentacion' => ['nullable', 'numeric', 'min:0.01'],
             'filas.*.fecha_hora' => ['nullable', 'date'],
@@ -781,6 +940,7 @@ class OtrosProductosController extends Controller
 
                     $datosFila = [
                         'producto_id' => (int) $fila['producto_id'],
+                        'clasificacion_huevo_id' => $fila['clasificacion_huevo_id'] ?? null,
                         'cantidad' => (float) $fila['cantidad'],
                         'precio' => (float) $fila['precio'],
                         'fecha_hora' => $fechaHoraFila,
@@ -820,7 +980,8 @@ class OtrosProductosController extends Controller
                     $consumos = $this->ventasDiarias->reservarStockVenta(
                         $ventaId,
                         (int) $fila['producto_id'],
-                        (float) $fila['cantidad']
+                        (float) $fila['cantidad'],
+                        $fila['clasificacion_huevo_id'] ?? null
                     );
                     DB::table('otros_productos_ventas_diarias')
                         ->where('venta_op_diaria_id', $ventaId)
@@ -913,9 +1074,10 @@ class OtrosProductosController extends Controller
         try {
             foreach ($filas as $fila) {
                 $consumos = $this->ventasDiarias->reservarStockVenta(
+                    (int) $fila->venta_op_diaria_id,
                     (int) $fila->producto_id,
                     (float) $fila->cantidad,
-                    (int) $fila->venta_op_diaria_id
+                    $fila->clasificacion_huevo_id ?? null
                 );
                 $primerLoteId = $consumos[0]['compra_lote_detalle_id'] ?? null;
 /*
@@ -1162,7 +1324,7 @@ class OtrosProductosController extends Controller
         }
     }
 
-    private function precioMinimoSinPerdida(int $productoId, float $cantidadNueva, float $costoTotalNuevo, ?int $excluirCompraLoteId = null): float
+    private function precioMinimoSinPerdida(int $productoId, float $cantidadNueva, float $costoTotalNuevo, ?int $excluirCompraLoteId = null, ?int $clasificacionHuevoId = null): float
     {
         $consulta = DB::table('compras_lote_detalle as cld')
             ->join('compras_lote as cl', 'cl.compra_lote_id', '=', 'cld.compra_lote_id')
@@ -1171,6 +1333,8 @@ class OtrosProductosController extends Controller
             ->where('cl.estado', 'ABIERTO')
             ->where('cld.cantidad', '>', 0)
             ->when($excluirCompraLoteId !== null, fn ($query) => $query->where('cld.compra_lote_id', '!=', $excluirCompraLoteId))
+            ->when($clasificacionHuevoId !== null, fn ($query) => $query->where('cld.clasificacion_huevo_id', $clasificacionHuevoId))
+            ->when($clasificacionHuevoId === null, fn ($query) => $query->whereNull('cld.clasificacion_huevo_id'))
             ->lockForUpdate();
 
         $lotesAnteriores = $consulta->get([
@@ -1250,6 +1414,25 @@ class OtrosProductosController extends Controller
         $grupo = $producto?->grupo_venta ?? 'OTROS';
         $cantidad = (float) ($fila['cantidad'] ?? 0);
         $precio = (float) ($fila['precio'] ?? 0);
+        if ($grupo === 'CONGELADO') {
+            if ($producto?->precio_venta_kg === null) {
+                throw new \InvalidArgumentException('Configura primero el precio fijo por kg de este congelado.');
+            }
+            $precio = (float) $producto->precio_venta_kg;
+        }
+        $clasificacionHuevoId = $grupo === 'HUEVOS'
+            ? $this->clasificacionHuevoDeVentaDiaria($fila, $producto)
+            : null;
+        if ($grupo === 'HUEVOS' && $clasificacionHuevoId !== null) {
+            $precioActual = $this->precioActualHuevo(
+                $productoId,
+                $clasificacionHuevoId,
+                strtoupper((string) ($fila['presentacion_venta'] ?? 'UNIDAD'))
+            );
+            if ($precioActual !== null) {
+                $precio = $precioActual;
+            }
+        }
 
         $normalizada = [
             ...$fila,
@@ -1257,6 +1440,7 @@ class OtrosProductosController extends Controller
             'cantidad' => $cantidad,
             'precio' => $precio,
             'total' => round($cantidad * $precio, 2),
+            'clasificacion_huevo_id' => $clasificacionHuevoId,
             'presentacion_venta' => null,
             'cantidad_presentacion' => null,
             'factor_conversion' => null,
@@ -1279,7 +1463,7 @@ class OtrosProductosController extends Controller
             ...$normalizada,
             'cantidad' => $cantidadBase,
             'precio' => $precio,
-            'total' => round($precio, 2),
+            'total' => round($cantidadPresentacion * $precio, 2),
             'presentacion_venta' => $presentacion,
             'cantidad_presentacion' => $cantidadPresentacion,
             'factor_conversion' => $factor,
@@ -1290,6 +1474,68 @@ class OtrosProductosController extends Controller
     {
         $clave = strtoupper((string) $presentacion);
         return isset(self::PRESENTACIONES_HUEVO[$clave]) ? (float) self::PRESENTACIONES_HUEVO[$clave] : null;
+    }
+
+    private function precioActualHuevo(int $productoId, int $clasificacionHuevoId, string $presentacion = 'UNIDAD'): ?float
+    {
+        $precio = DB::table('clasificaciones_huevo_precios')
+            ->join('clasificaciones_huevo as ch', 'ch.clasificacion_huevo_id', '=', 'clasificaciones_huevo_precios.clasificacion_huevo_id')
+            ->where('ch.producto_id', $productoId)
+            ->where('clasificaciones_huevo_precios.clasificacion_huevo_id', $clasificacionHuevoId)
+            ->where('clasificaciones_huevo_precios.presentacion', $presentacion)
+            ->where('clasificaciones_huevo_precios.activo', 1)
+            ->value('clasificaciones_huevo_precios.precio_venta');
+
+        return $precio === null ? null : (float) $precio;
+    }
+
+    private function clasificacionHuevoDeVentaDiaria(array $fila, ?object $producto): ?int
+    {
+        if (! $producto || ($producto->grupo_venta ?? '') !== 'HUEVOS') {
+            return null;
+        }
+
+        $ventaId = (int) ($fila['venta_op_diaria_id'] ?? 0);
+        $esHistoricaSinClasificacion = $ventaId > 0
+            && DB::table('otros_productos_ventas_diarias')
+                ->where('venta_op_diaria_id', $ventaId)
+                ->where('producto_id', (int) $producto->producto_id)
+                ->whereNull('clasificacion_huevo_id')
+                ->exists();
+
+        return $this->validarClasificacionHuevo(
+            $producto,
+            $fila['clasificacion_huevo_id'] ?? null,
+            ! $esHistoricaSinClasificacion
+        );
+    }
+
+    private function validarClasificacionHuevo(object $producto, mixed $valor, bool $obligatoria = true): ?int
+    {
+        if (($producto->grupo_venta ?? '') !== 'HUEVOS') {
+            return null;
+        }
+
+        $clasificacionId = (int) ($valor ?? 0);
+        if ($clasificacionId <= 0) {
+            if ($obligatoria) {
+                throw new \InvalidArgumentException('Selecciona el tamaño del huevo: Pequeño, Mediano o Extra.');
+            }
+
+            return null;
+        }
+
+        $existe = DB::table('clasificaciones_huevo')
+            ->where('clasificacion_huevo_id', $clasificacionId)
+            ->where('producto_id', (int) $producto->producto_id)
+            ->where('activo', 1)
+            ->exists();
+
+        if (! $existe) {
+            throw new \InvalidArgumentException('La clasificación de huevo no corresponde al producto seleccionado.');
+        }
+
+        return $clasificacionId;
     }
 
     private function adquirirBloqueoVentasDiarias(string $fecha): bool

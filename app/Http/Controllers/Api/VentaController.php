@@ -285,6 +285,7 @@ class VentaController extends Controller
             'detalles.*.cantidad' => ['required', 'numeric', 'gt:0'],
             'detalles.*.precio_unitario' => ['required', 'numeric', 'gt:0'],
             'detalles.*.producto_id' => ['nullable', 'integer', 'exists:productos,producto_id'],
+            'detalles.*.clasificacion_huevo_id' => ['nullable', 'integer', 'exists:clasificaciones_huevo,clasificacion_huevo_id'],
             'detalles.*.presentacion_venta' => ['nullable', 'string', 'max:30'],
             'detalles.*.cantidad_presentacion' => ['nullable', 'numeric', 'gt:0'],
             'detalles.*.factor_conversion' => ['nullable', 'numeric', 'gt:0'],
@@ -331,6 +332,11 @@ class VentaController extends Controller
             if (!$pedido) {
                 return response()->json(['message' => 'El pedido indicado no existe.'], 404);
             }
+            abort_if(
+                $pedido->tipo_pedido === 'MESA' && ! in_array((int) $pedido->estado_id, [2, 6], true),
+                422,
+                'Cierra el pedido de Mesa antes de emitir el comprobante.'
+            );
             if ($this->saldoPedido($pedido) > 0) {
                 return response()->json(['message' => 'El pedido debe estar completamente pagado antes de emitir el comprobante.'], 422);
             }
@@ -339,10 +345,40 @@ class VentaController extends Controller
             }
         }
 
-        $detalles = collect($request->input('detalles', []))
-            ->map(function (array $detalle) {
+        $productosDetalle = DB::table('productos')
+            ->whereIn('producto_id', collect($request->input('detalles', []))->pluck('producto_id')->filter()->values())
+            ->get()
+            ->keyBy('producto_id');
+
+        try {
+            $detalles = collect($request->input('detalles', []))
+            ->map(function (array $detalle) use ($productosDetalle) {
                 $cantidad = (float) $detalle['cantidad'];
                 $precio = (float) $detalle['precio_unitario'];
+                $producto = ! empty($detalle['producto_id']) ? $productosDetalle->get((int) $detalle['producto_id']) : null;
+                if (($producto->grupo_venta ?? '') === 'CONGELADO') {
+                    if ($producto->precio_venta_kg === null) {
+                        throw new \InvalidArgumentException('Configura primero el precio fijo por kg de cada congelado.');
+                    }
+                    $precio = (float) $producto->precio_venta_kg;
+                }
+                $clasificacionHuevoId = $producto && ($producto->grupo_venta ?? '') === 'HUEVOS'
+                    ? $this->validarClasificacionHuevo($producto, $detalle['clasificacion_huevo_id'] ?? null)
+                    : null;
+                if ($clasificacionHuevoId !== null) {
+                    $precioActual = $this->precioActualHuevo(
+                        (int) $producto->producto_id,
+                        $clasificacionHuevoId,
+                        strtoupper((string) ($detalle['presentacion_venta'] ?? 'UNIDAD'))
+                    );
+                    if ($precioActual !== null) {
+                        // La factura guarda la cantidad base en huevos; el precio
+                        // configurado puede ser por java, media java o casillero.
+                        $precio = $precioActual / $this->factorPresentacionHuevo(
+                            strtoupper((string) ($detalle['presentacion_venta'] ?? 'UNIDAD'))
+                        );
+                    }
+                }
 
                 return [
                     'descripcion' => trim((string) $detalle['descripcion']),
@@ -357,17 +393,21 @@ class VentaController extends Controller
                     'igv' => 0,
                     'total_impuestos' => 0,
                     'producto_id' => $detalle['producto_id'] ?? null,
+                    'clasificacion_huevo_id' => $clasificacionHuevoId,
                     'presentacion_venta' => $detalle['presentacion_venta'] ?? null,
                     'cantidad_presentacion' => $detalle['cantidad_presentacion'] ?? null,
                     'factor_conversion' => $detalle['factor_conversion'] ?? null,
                 ];
             })
             ->values();
+        } catch (\InvalidArgumentException $e) {
+            return response()->json(['message' => $e->getMessage()], 422);
+        }
 
         $totalCalculado = round((float) $detalles->sum('total_linea'), 2);
-        if ($pedidoId !== null && abs($totalCalculado - round((float) $pedido->total, 2)) > 0.009) {
+        if ($pedidoId !== null && abs($totalCalculado - $this->totalCobroPedido($pedido)) > 0.009) {
             return response()->json([
-                'message' => 'El total del comprobante debe coincidir con el total del pedido.',
+                'message' => 'El total del comprobante debe coincidir con el total realmente entregado.',
             ], 422);
         }
         $montoRecibido = $request->input('monto_recibido');
@@ -423,6 +463,7 @@ class VentaController extends Controller
                 DB::table('venta_detalle')->insert([
                     'comprobante_venta_id' => $ventaId,
                     'producto_id' => $detalle['producto_id'],
+                    'clasificacion_huevo_id' => $detalle['clasificacion_huevo_id'],
                     'descripcion' => $detalle['descripcion'],
                     'unidad' => $detalle['unidad'],
                     'presentacion_venta' => $detalle['presentacion_venta'],
@@ -498,18 +539,41 @@ class VentaController extends Controller
 
         $pedido->load(['cliente', 'detalles', 'pagos']);
         $comprobante = DB::table('ventas')->where('pedido_id', $pedido->pedido_id)->first();
+        abort_if(
+            ! $comprobante && $pedido->tipo_pedido === 'MESA' && ! in_array((int) $pedido->estado_id, [2, 6], true),
+            422,
+            'Cierra el pedido de Mesa antes de emitir el comprobante.'
+        );
         $saldo = $this->saldoPedido($pedido);
+        $totalCobro = $this->totalCobroPedido($pedido);
+        $detalles = $pedido->detalles
+            ->map(function ($detalle) use ($pedido) {
+                if ((int) $pedido->estado_id === 6) {
+                    $cantidad = round((float) ($detalle->cantidad_entregada ?? 0), 4);
+                    $detalle->cantidad = $cantidad;
+                    $detalle->subtotal = round($cantidad * (float) $detalle->precio_unitario, 2);
+
+                    if (! empty($detalle->factor_conversion) && (float) $detalle->factor_conversion > 0) {
+                        $detalle->cantidad_presentacion = round($cantidad / (float) $detalle->factor_conversion, 4);
+                    }
+                }
+
+                return $detalle;
+            })
+            ->filter(fn ($detalle) => (float) $detalle->cantidad > 0)
+            ->values();
 
         return response()->json([
             'pedido_id' => $pedido->pedido_id,
             'tipo_pedido' => $pedido->tipo_pedido,
             'mesa' => $pedido->mesa,
-            'total' => round((float) $pedido->total, 2),
+            'total' => $totalCobro,
+            'total_pedido' => round((float) $pedido->total, 2),
             'saldo_pendiente' => $saldo,
             'pagado_completo' => $saldo <= 0,
             'comprobante' => $comprobante,
             'cliente' => $pedido->cliente,
-            'detalles' => $pedido->detalles,
+            'detalles' => $detalles,
         ]);
     }
 
@@ -934,7 +998,20 @@ class VentaController extends Controller
             ->where('estado_pago', '<>', 'PENDIENTE')
             ->sum(fn ($pago) => (float) ($pago->pago_parcial ?? 0));
 
-        return max(0, round((float) $pedido->total - $pagado, 2));
+        return max(0, round($this->totalCobroPedido($pedido) - $pagado, 2));
+    }
+
+    private function totalCobroPedido(Pedido $pedido): float
+    {
+        if (in_array((int) $pedido->estado_id, [3, 5], true)) {
+            return 0;
+        }
+
+        if ($pedido->total_entregado !== null) {
+            return max(0, round((float) $pedido->total_entregado, 2));
+        }
+
+        return max(0, round((float) $pedido->total, 2));
     }
 
     private function asegurarColumnasTablaVentaDetalle(): void
@@ -952,5 +1029,53 @@ class VentaController extends Controller
                 Schema::table('venta_detalle', $callback);
             }
         }
+    }
+
+    private function precioActualHuevo(int $productoId, int $clasificacionHuevoId, string $presentacion = 'UNIDAD'): ?float
+    {
+        $precio = DB::table('clasificaciones_huevo_precios')
+            ->join('clasificaciones_huevo as ch', 'ch.clasificacion_huevo_id', '=', 'clasificaciones_huevo_precios.clasificacion_huevo_id')
+            ->where('ch.producto_id', $productoId)
+            ->where('clasificaciones_huevo_precios.clasificacion_huevo_id', $clasificacionHuevoId)
+            ->where('clasificaciones_huevo_precios.presentacion', $presentacion)
+            ->where('clasificaciones_huevo_precios.activo', 1)
+            ->value('clasificaciones_huevo_precios.precio_venta');
+
+        return $precio === null ? null : (float) $precio;
+    }
+
+    private function factorPresentacionHuevo(string $presentacion): int
+    {
+        return match (strtoupper($presentacion)) {
+            'MEDIO_CASILLERO' => 15,
+            'CASILLERO' => 30,
+            'MEDIA_JAVA' => 180,
+            'JAVA' => 360,
+            default => 1,
+        };
+    }
+
+    private function validarClasificacionHuevo(object $producto, mixed $valor): int
+    {
+        if (($producto->grupo_venta ?? '') !== 'HUEVOS') {
+            return 0;
+        }
+
+        $clasificacionId = (int) ($valor ?? 0);
+        if ($clasificacionId <= 0) {
+            throw new \InvalidArgumentException('Selecciona el tamaño del huevo: Pequeño, Mediano o Extra.');
+        }
+
+        $valida = DB::table('clasificaciones_huevo')
+            ->where('clasificacion_huevo_id', $clasificacionId)
+            ->where('producto_id', (int) $producto->producto_id)
+            ->where('activo', 1)
+            ->exists();
+
+        if (! $valida) {
+            throw new \InvalidArgumentException('La clasificación de huevo no corresponde al producto seleccionado.');
+        }
+
+        return $clasificacionId;
     }
 }

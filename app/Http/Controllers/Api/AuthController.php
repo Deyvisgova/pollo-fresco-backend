@@ -131,6 +131,29 @@ class AuthController extends Controller
         return $this->issueSession($user, $validated['role']);
     }
 
+    public function switchRole(Request $request)
+    {
+        $validated = $request->validate([
+            'role' => ['required', Rule::in(User::allowedRoles())],
+        ]);
+
+        $user = $request->user();
+        $role = strtolower((string) $validated['role']);
+        $roleId = User::roleIdFromName($role);
+
+        if (! $user || ! in_array($roleId, $user->rolesPermitidosIds(), true)) {
+            return response()->json(['message' => 'Este usuario no tiene permiso para usar ese perfil.'], 403);
+        }
+
+        $user->setAttribute('rol_activo_id', $roleId);
+
+        if ($role === User::ROLE_ADMIN && ! $this->isTrustedDevice($request, $user)) {
+            return $this->createEmailChallenge($user, $role);
+        }
+
+        return $this->issueSession($user, $role);
+    }
+
     public function verifyEmailCode(Request $request, CookieJar $cookies)
     {
         $validated = $request->validate([

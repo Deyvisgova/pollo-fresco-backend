@@ -5,7 +5,7 @@
     "keywords": ["laravel", "framework"],
     "license": "MIT",
     "require": {
-        "php": "^8.5",
+        "php": "^8.4.1",
         "barryvdh/laravel-dompdf": "^3.1",
         "greenter/greenter": "^5.3",
         "guzzlehttp/guzzle": "^7.2",

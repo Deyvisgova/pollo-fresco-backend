@@ -26,8 +26,8 @@ class ReporteController extends Controller
         $productos = $this->productosMasVendidos($desde, $hasta);
         $stockBajo = collect($datos['stock'])->where('alerta', true)->take(5)->values();
         $mayoresDeudores = collect($datos['cuentas_cobrar'])->take(5)->values();
-        $pedidosActivos = (int) DB::table('pedidos')->whereIn('estado_id', [1, 4])->count();
-        $pedidosEnRuta = (int) DB::table('pedidos')->where('estado_id', 4)->count();
+        $pedidosActivos = (int) DB::table('pedidos')->where('estado_id', 1)->count();
+        $pedidosParciales = (int) DB::table('pedidos')->where('estado_id', 6)->count();
         $clientesNuevos = (int) DB::table('clientes')->whereBetween(DB::raw('DATE(creado_en)'), [$desde, $hasta])->count();
         $ventasGeneradas = round(
             (float) $resumen['ventas_pedidos']
@@ -52,7 +52,7 @@ class ReporteController extends Controller
                 'dinero_cobrado' => $dineroCobrado,
                 'pendiente_periodo' => $pendientePeriodo,
                 'pedidos_activos' => $pedidosActivos,
-                'pedidos_en_ruta' => $pedidosEnRuta,
+                'pedidos_parciales' => $pedidosParciales,
                 'clientes_nuevos' => $clientesNuevos,
             ]),
             'ventas_diarias' => $ventasDiarias,
@@ -171,13 +171,13 @@ class ReporteController extends Controller
                 'p.fecha_hora_creacion',
                 'p.tipo_pedido',
                 'p.mesa',
-                'p.total',
                 'pe.nombre as estado',
                 'c.nombres',
                 'c.apellidos',
                 'c.nombre_empresa',
             ])
-            ->selectRaw('LEAST(p.total, COALESCE(pp.pagado, 0)) as pagado')
+            ->selectRaw("CASE WHEN p.estado_id IN (3, 5) THEN 0 ELSE COALESCE(p.total_entregado, p.total) END as total")
+            ->selectRaw("LEAST(CASE WHEN p.estado_id IN (3, 5) THEN 0 ELSE COALESCE(p.total_entregado, p.total) END, COALESCE(pp.pagado, 0)) as pagado")
             ->orderByDesc('p.fecha_hora_creacion')
             ->get()
             ->map(function ($item) {
@@ -334,13 +334,13 @@ class ReporteController extends Controller
         return DB::table('pedidos as p')
             ->leftJoin('clientes as c', 'c.cliente_id', '=', 'p.cliente_id')
             ->leftJoinSub($pagos, 'pp', fn ($join) => $join->on('pp.pedido_id', '=', 'p.pedido_id'))
-            ->where('p.estado_id', '<>', 3)
+            ->whereNotIn('p.estado_id', [3, 5])
             ->select(['c.cliente_id', 'c.nombres', 'c.apellidos', 'c.nombre_empresa', 'c.celular'])
             ->selectRaw('COUNT(p.pedido_id) as pedidos')
-            ->selectRaw('SUM(p.total) as total')
-            ->selectRaw('SUM(LEAST(p.total, COALESCE(pp.pagado, 0))) as pagado')
-            ->selectRaw('SUM(GREATEST(p.total - COALESCE(pp.pagado, 0), 0)) as saldo')
-            ->selectRaw('MIN(CASE WHEN p.total > COALESCE(pp.pagado, 0) THEN DATE(p.fecha_hora_creacion) END) as deuda_desde')
+            ->selectRaw("SUM(CASE WHEN p.estado_id IN (3, 5) THEN 0 ELSE COALESCE(p.total_entregado, p.total) END) as total")
+            ->selectRaw("SUM(LEAST(CASE WHEN p.estado_id IN (3, 5) THEN 0 ELSE COALESCE(p.total_entregado, p.total) END, COALESCE(pp.pagado, 0))) as pagado")
+            ->selectRaw("SUM(GREATEST(CASE WHEN p.estado_id IN (3, 5) THEN 0 ELSE COALESCE(p.total_entregado, p.total) END - COALESCE(pp.pagado, 0), 0)) as saldo")
+            ->selectRaw("MIN(CASE WHEN (CASE WHEN p.estado_id IN (3, 5) THEN 0 ELSE COALESCE(p.total_entregado, p.total) END) > COALESCE(pp.pagado, 0) THEN DATE(p.fecha_hora_creacion) END) as deuda_desde")
             ->groupBy('c.cliente_id', 'c.nombres', 'c.apellidos', 'c.nombre_empresa', 'c.celular')
             ->havingRaw('saldo > 0')
             ->orderByDesc('saldo')
@@ -389,8 +389,9 @@ class ReporteController extends Controller
             ->select(['u.usuario_id', 'u.nombres', 'u.apellidos', 'u.telefono'])
             ->selectRaw('COUNT(p.pedido_id) as asignados')
             ->selectRaw('SUM(CASE WHEN p.estado_id = 2 THEN 1 ELSE 0 END) as entregados')
+            ->selectRaw('SUM(CASE WHEN p.estado_id = 6 THEN 1 ELSE 0 END) as parciales')
             ->selectRaw('SUM(CASE WHEN p.estado_id = 5 THEN 1 ELSE 0 END) as no_entregados')
-            ->selectRaw('SUM(CASE WHEN p.estado_id = 2 THEN p.total ELSE 0 END) as total_entregado')
+            ->selectRaw('SUM(CASE WHEN p.estado_id IN (2, 6) THEN COALESCE(p.total_entregado, p.total) ELSE 0 END) as total_entregado')
             ->selectRaw('AVG(CASE WHEN p.fecha_hora_entrega IS NOT NULL THEN TIMESTAMPDIFF(MINUTE, p.fecha_hora_creacion, p.fecha_hora_entrega) END) as minutos_promedio')
             ->groupBy('u.usuario_id', 'u.nombres', 'u.apellidos', 'u.telefono')
             ->orderByDesc('entregados')
@@ -401,6 +402,7 @@ class ReporteController extends Controller
                 'telefono' => $item->telefono,
                 'asignados' => (int) $item->asignados,
                 'entregados' => (int) $item->entregados,
+                'parciales' => (int) $item->parciales,
                 'no_entregados' => (int) $item->no_entregados,
                 'efectividad' => (int) $item->asignados > 0 ? round(((int) $item->entregados / (int) $item->asignados) * 100, 1) : 0,
                 'total_entregado' => round((float) $item->total_entregado, 2),

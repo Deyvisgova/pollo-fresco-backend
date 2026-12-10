@@ -7,6 +7,7 @@ use App\Models\Cliente;
 use App\Models\Pedido;
 use App\Models\PedidoDetalle;
 use App\Models\PedidoPago;
+use App\Models\User;
 use App\Services\VentasDiariasService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -28,7 +29,7 @@ class PedidoDeliveryController extends Controller
         $rolVista = $request->query('rol', 'vendedor');
         $usuario = $request->user();
 
-        if ($this->usuarioEsDelivery($usuario)) {
+        if ($usuario?->role === 'delivery') {
             $rolVista = 'delivery';
         } elseif (in_array($usuario?->role, ['vendor', 'cashier'], true)) {
             $rolVista = 'vendedor';
@@ -38,17 +39,37 @@ class PedidoDeliveryController extends Controller
             ->with(['cliente', 'detalles', 'pagos', 'delivery:usuario_id,rol_id,roles_permitidos,nombres,apellidos', 'vendedor:usuario_id,rol_id,roles_permitidos,nombres,apellidos'])
             ->orderByDesc('pedido_id');
 
-        if ($rolVista === 'delivery') {
+        if ($rolVista === 'supervision' && $usuario?->role === 'admin') {
+            $inicio = now('America/Lima')->startOfDay();
+            $fin = $inicio->copy()->addDay();
+
+            $query->where('tipo_pedido', 'DELIVERY')
+                ->where(function ($entregas) use ($inicio, $fin) {
+                    $entregas->whereIn('estado_id', [1, 3, 5])
+                        ->orWhere(function ($realizadas) use ($inicio, $fin) {
+                            $realizadas->whereIn('estado_id', [2, 6])
+                                ->where(function ($fecha) use ($inicio, $fin) {
+                                    $fecha->where('fecha_hora_entrega', '>=', $inicio)
+                                        ->where('fecha_hora_entrega', '<', $fin)
+                                        ->orWhere(function ($sinFechaEntrega) use ($inicio, $fin) {
+                                            $sinFechaEntrega->whereNull('fecha_hora_entrega')
+                                                ->where('fecha_hora_creacion', '>=', $inicio)
+                                                ->where('fecha_hora_creacion', '<', $fin);
+                                        });
+                                });
+                        });
+                });
+        } elseif ($rolVista === 'delivery') {
             $hoy = now('America/Lima')->toDateString();
             $query
                 ->where('tipo_pedido', 'DELIVERY')
                 ->where(function ($subquery) use ($hoy) {
                     $subquery
                         ->whereDate('fecha_hora_creacion', $hoy)
-                        ->orWhereIn('estado_id', [1, 5]);
+                        ->orWhereIn('estado_id', [1, 5, 6]);
                 });
 
-            if ($this->usuarioEsDelivery($usuario)) {
+            if ($usuario?->role === 'delivery') {
                 $query->where(function ($subquery) use ($usuario) {
                     $subquery
                         ->whereNull('delivery_usuario_id')
@@ -58,7 +79,9 @@ class PedidoDeliveryController extends Controller
         } elseif ($rolVista === 'vendedor' && in_array($usuario?->role, ['vendor', 'cashier'], true)) {
             $query
                 ->where('vendedor_usuario_id', $usuario->id)
-                ->whereDate('fecha_hora_creacion', now('America/Lima')->toDateString());
+                ->where(fn ($pedidos) => $pedidos
+                    ->where('tipo_pedido', 'MESA')
+                    ->orWhereDate('fecha_hora_creacion', now('America/Lima')->toDateString()));
         }
 
         $pedidos = $this->anexarResumenPagos($query->get());
@@ -84,11 +107,13 @@ class PedidoDeliveryController extends Controller
             'cliente_nuevo.direccion' => ['nullable', 'string', 'max:200'],
             'delivery_usuario_id' => ['nullable', 'integer', 'exists:usuarios,usuario_id'],
             'tipo_pedido' => ['nullable', Rule::in(['MESA', 'DELIVERY'])],
+            // Mesa identifica una venta fiada; no representa una mesa fisica ni requiere numero.
             'mesa' => ['nullable', 'string', 'max:50'],
             'fecha_hora_creacion' => ['required', 'date'],
             'detalles' => ['required', 'array', 'min:1'],
             'detalles.*.cantidad' => ['required', 'numeric', 'min:0.01'],
             'detalles.*.producto_id' => ['nullable', 'integer', 'exists:productos,producto_id'],
+            'detalles.*.clasificacion_huevo_id' => ['nullable', 'integer', 'exists:clasificaciones_huevo,clasificacion_huevo_id'],
             'detalles.*.unidad' => ['required', 'string', 'max:11'],
             'detalles.*.descripcion' => ['required', 'string', 'max:120'],
             'detalles.*.precio_unitario' => ['required', 'numeric', 'min:0'],
@@ -97,8 +122,61 @@ class PedidoDeliveryController extends Controller
             'detalles.*.factor_conversion' => ['nullable', 'numeric', 'min:0.01'],
         ]);
 
+        if (($payload['tipo_pedido'] ?? 'DELIVERY') !== 'MESA' && ! empty($payload['delivery_usuario_id'])) {
+            $deliveryUsuario = User::query()->find((int) $payload['delivery_usuario_id']);
+            if (
+                ! $deliveryUsuario
+                || ! $deliveryUsuario->activo
+                || ! in_array(3, $deliveryUsuario->rolesPermitidosIds(), true)
+            ) {
+                return response()->json([
+                    'message' => 'El usuario asignado debe estar activo y tener permiso delivery.',
+                ], 422);
+            }
+        }
+
+        $productos = DB::table('productos')
+            ->whereIn('producto_id', collect($payload['detalles'])->pluck('producto_id')->filter()->values())
+            ->get()
+            ->keyBy('producto_id');
+        foreach ($payload['detalles'] as $indice => $detalle) {
+            $producto = ! empty($detalle['producto_id']) ? $productos->get((int) $detalle['producto_id']) : null;
+            if (($producto->grupo_venta ?? '') === 'CONGELADO') {
+                if ($producto->precio_venta_kg === null) {
+                    return response()->json(['message' => 'Configura primero el precio fijo por kg de cada congelado.'], 422);
+                }
+                $payload['detalles'][$indice]['precio_unitario'] = (float) $producto->precio_venta_kg;
+            }
+            if (($producto->grupo_venta ?? '') !== 'HUEVOS') {
+                continue;
+            }
+
+            $clasificacionId = (int) ($detalle['clasificacion_huevo_id'] ?? 0);
+            if ($clasificacionId <= 0 || ! DB::table('clasificaciones_huevo')
+                ->where('clasificacion_huevo_id', $clasificacionId)
+                ->where('producto_id', (int) $producto->producto_id)
+                ->where('activo', 1)
+                ->exists()) {
+                return response()->json(['message' => 'Cada línea de huevos debe tener un tamaño válido.'], 422);
+            }
+            $precioActual = $this->precioActualHuevo(
+                (int) $producto->producto_id,
+                $clasificacionId,
+                strtoupper((string) ($detalle['presentacion_venta'] ?? 'UNIDAD'))
+            );
+            if ($precioActual !== null) {
+                // El pedido guarda cantidad base en huevos; convertir el precio
+                // de la presentación a precio unitario por huevo.
+                $payload['detalles'][$indice]['precio_unitario'] = $precioActual / $this->factorPresentacionHuevo(
+                    strtoupper((string) ($detalle['presentacion_venta'] ?? 'UNIDAD'))
+                );
+            }
+        }
+
+        $esMesa = ($payload['tipo_pedido'] ?? 'DELIVERY') === 'MESA';
+
         try {
-            $pedido = DB::transaction(function () use ($payload, $request) {
+            $pedido = DB::transaction(function () use ($payload, $request, $esMesa) {
             $clienteId = $payload['cliente_id'] ?? null;
 
             if ($clienteId === null && isset($payload['cliente_nuevo'])) {
@@ -119,12 +197,15 @@ class PedidoDeliveryController extends Controller
             $pedido = Pedido::create([
                 'cliente_id' => $clienteId,
                 'vendedor_usuario_id' => $request->user()->id,
-                'delivery_usuario_id' => $payload['delivery_usuario_id'] ?? null,
-                'estado_id' => 1,
-                'tipo_pedido' => $payload['tipo_pedido'] ?? 'DELIVERY',
-                'mesa' => trim((string) ($payload['mesa'] ?? '')) ?: null,
+                'delivery_usuario_id' => $esMesa ? null : ($payload['delivery_usuario_id'] ?? null),
+                // Una Mesa es una venta fiada: los productos ya salieron y solo queda cobrar.
+                'estado_id' => $esMesa ? 2 : 1,
+                'tipo_pedido' => $esMesa ? 'MESA' : 'DELIVERY',
+                'mesa' => null,
                 'fecha_hora_creacion' => $payload['fecha_hora_creacion'],
+                'fecha_hora_entrega' => $esMesa ? now('America/Lima') : null,
                 'total' => 0,
+                'total_entregado' => $esMesa ? 0 : null,
             ]);
 
             $total = 0;
@@ -138,7 +219,9 @@ class PedidoDeliveryController extends Controller
                 PedidoDetalle::create([
                     'pedido_id' => $pedido->pedido_id,
                     'producto_id' => $detalle['producto_id'] ?? null,
+                    'clasificacion_huevo_id' => $detalle['clasificacion_huevo_id'] ?? null,
                     'cantidad' => $cantidad,
+                    'cantidad_entregada' => $esMesa ? $cantidad : null,
                     'precio_unitario' => $precioUnitario,
                     'subtotal' => $subtotal,
                     'descripcion' => trim((string) $detalle['descripcion']),
@@ -150,6 +233,7 @@ class PedidoDeliveryController extends Controller
             }
 
             $pedido->total = $total;
+            $pedido->total_entregado = $esMesa ? $total : null;
             $pedido->save();
             $this->ventasDiarias->sincronizarPedido((int) $pedido->pedido_id);
 
@@ -168,8 +252,11 @@ class PedidoDeliveryController extends Controller
     public function gestionarEstadoPago(Request $request, Pedido $pedido)
     {
         $payload = $request->validate([
-            'estado_id' => ['required', Rule::in([1, 2, 3, 5])],
-            'motivo_cancelacion' => ['nullable', 'string', 'max:250', 'required_if:estado_id,3,5'],
+            'estado_id' => ['required', Rule::in([1, 2, 5, 6])],
+            'motivo_cancelacion' => ['nullable', 'string', 'min:5', 'max:250', 'required_if:estado_id,5'],
+            'detalles_entrega' => ['nullable', 'array', 'required_if:estado_id,6'],
+            'detalles_entrega.*.pedido_detalle_id' => ['required', 'integer'],
+            'detalles_entrega.*.cantidad_entregada' => ['required', 'numeric', 'min:0'],
             'estado_pago' => ['required', Rule::in(['COMPLETO', 'PENDIENTE', 'PARCIAL'])],
             'pago_parcial' => ['nullable', 'numeric', 'min:0'],
             'monto_recibido' => ['nullable', 'numeric', 'min:0'],
@@ -180,7 +267,7 @@ class PedidoDeliveryController extends Controller
         }
 
         if (
-            in_array((int) $payload['estado_id'], [3, 5], true)
+            (int) $payload['estado_id'] === 5
             && (
                 $payload['estado_pago'] !== 'PENDIENTE'
                 || (float) ($payload['pago_parcial'] ?? 0) > 0
@@ -188,33 +275,102 @@ class PedidoDeliveryController extends Controller
             )
         ) {
             return response()->json([
-                'message' => 'Un pedido cancelado o no entregado no puede registrar un pago en la misma operación.',
+                'message' => 'Un pedido no entregado no puede registrar un pago en la misma operación.',
             ], 422);
         }
 
         DB::transaction(function () use ($pedido, $payload, $request) {
             $pedido = $this->bloquearPedidoParaGestion($pedido, $request->user());
+            abort_if($pedido->tipo_pedido === 'MESA', 422, 'Las ventas fiadas se gestionan desde Registrar pago.');
+            abort_unless(
+                (int) $pedido->estado_id === 1,
+                409,
+                'Este pedido ya fue gestionado y no puede cambiarse desde esta operación.'
+            );
+            $pedido->load(['detalles', 'pagos']);
 
-            $pedido->estado_id = (int) $payload['estado_id'];
+            $estadoId = (int) $payload['estado_id'];
+            $detalles = $pedido->detalles->keyBy('pedido_detalle_id');
+            $cantidadesEntregadas = [];
+
+            if ($estadoId === 6) {
+                foreach ($payload['detalles_entrega'] ?? [] as $detalleEntrega) {
+                    $detalleId = (int) ($detalleEntrega['pedido_detalle_id'] ?? 0);
+                    if (! $detalles->has($detalleId) || array_key_exists($detalleId, $cantidadesEntregadas)) {
+                        abort(422, 'La selección de productos entregados no es válida.');
+                    }
+
+                    $cantidad = (float) $detalleEntrega['cantidad_entregada'];
+                    $cantidadSolicitada = (float) $detalles->get($detalleId)->cantidad;
+                    if ($cantidad > $cantidadSolicitada) {
+                        abort(422, 'La cantidad entregada no puede superar la cantidad solicitada.');
+                    }
+
+                    $cantidadesEntregadas[$detalleId] = round($cantidad, 4);
+                }
+
+                $totalEntregado = 0;
+                foreach ($detalles as $detalleId => $detalle) {
+                    $cantidad = round((float) ($cantidadesEntregadas[$detalleId] ?? 0), 4);
+                    $cantidadesEntregadas[$detalleId] = $cantidad;
+                    $totalEntregado += round($cantidad * (float) $detalle->precio_unitario, 2);
+                }
+                $totalEntregado = round($totalEntregado, 2);
+
+                if ($totalEntregado <= 0) {
+                    abort(422, 'Selecciona al menos un producto para registrar una entrega parcial.');
+                }
+                if ($totalEntregado >= (float) $pedido->total - 0.009) {
+                    abort(422, 'Si se entrega todo el pedido debes marcarlo como entregado.');
+                }
+
+                $pedido->total_entregado = $totalEntregado;
+                $pedido->motivo_cancelacion = trim((string) ($payload['motivo_cancelacion'] ?? ''))
+                    ?: $this->construirDetalleEntregaParcial($detalles, $cantidadesEntregadas);
+                $pedido->fecha_hora_entrega = now();
+
+                if ($this->montoPagadoPedido($pedido) > $totalEntregado + 0.009) {
+                    abort(422, 'El total entregado no puede ser menor al monto ya pagado. Revisa el pago registrado.');
+                }
+            }
+
+            $pedido->estado_id = $estadoId;
 
             if ($pedido->estado_id === 1) {
                 $pedido->fecha_hora_entrega = null;
                 $pedido->motivo_cancelacion = null;
+                $pedido->total_entregado = null;
+                $pedido->detalles->each(fn (PedidoDetalle $detalle) => $detalle->update(['cantidad_entregada' => null]));
             }
 
             if ($pedido->estado_id === 2) {
                 $pedido->fecha_hora_entrega = now();
                 $pedido->motivo_cancelacion = null;
+                $pedido->total_entregado = round((float) $pedido->total, 2);
+                $pedido->detalles->each(fn (PedidoDetalle $detalle) => $detalle->update([
+                    'cantidad_entregada' => $detalle->cantidad,
+                ]));
             }
 
-            if ($pedido->estado_id === 3 || $pedido->estado_id === 5) {
+            if ($pedido->estado_id === 5) {
+                if ($this->montoPagadoPedido($pedido) > 0) {
+                    abort(422, 'Este pedido ya tiene un pago registrado y requiere revisar la devolución antes de marcarlo como no entregado.');
+                }
                 $pedido->motivo_cancelacion = trim((string) ($payload['motivo_cancelacion'] ?? ''));
                 $pedido->fecha_hora_entrega = null;
+                $pedido->total_entregado = 0;
+                $pedido->detalles->each(fn (PedidoDetalle $detalle) => $detalle->update(['cantidad_entregada' => 0]));
+            }
+
+            if ($pedido->estado_id === 6) {
+                $pedido->detalles->each(fn (PedidoDetalle $detalle) => $detalle->update([
+                    'cantidad_entregada' => $cantidadesEntregadas[(int) $detalle->pedido_detalle_id] ?? 0,
+                ]));
             }
 
             $pedido->save();
 
-            if ($pedido->estado_id === 3 || $pedido->estado_id === 5) {
+            if ($pedido->estado_id === 5) {
                 $this->ventasDiarias->anularPedido(
                     (int) $pedido->pedido_id,
                     (int) $request->user()->usuario_id,
@@ -230,18 +386,19 @@ class PedidoDeliveryController extends Controller
                 return;
             }
 
-            $pagadoAntes = $this->montoPagadoPedido($pedido);
-            $saldoAntes = max(0, round((float) $pedido->total - $pagadoAntes, 2));
+            $totalCobro = $this->totalCobroPedido($pedido);
+            $pagadoAntes = min($totalCobro, $this->montoPagadoPedido($pedido));
+            $saldoAntes = max(0, round($totalCobro - $pagadoAntes, 2));
             $montoRecibido = (float) ($payload['monto_recibido'] ?? 0);
             $montoSolicitado = $payload['estado_pago'] === 'PARCIAL'
                 ? (float) ($payload['pago_parcial'] ?? 0)
                 : $montoRecibido;
             $pagoAplicado = min($saldoAntes, max(0, $montoSolicitado));
-            $pagadoDespues = min((float) $pedido->total, round($pagadoAntes + $pagoAplicado, 2));
+            $pagadoDespues = min($totalCobro, round($pagadoAntes + $pagoAplicado, 2));
             $estadoPago = $payload['estado_pago'] === 'PENDIENTE'
                 ? 'PENDIENTE'
-                : ($pagadoDespues >= (float) $pedido->total ? 'COMPLETO' : 'PARCIAL');
-            $vuelto = $payload['estado_pago'] === 'COMPLETO'
+                : ($pagadoDespues >= $totalCobro ? 'COMPLETO' : 'PARCIAL');
+            $vuelto = $estadoPago === 'COMPLETO'
                 ? max(0, round($montoRecibido - $saldoAntes, 2))
                 : 0;
 
@@ -271,11 +428,11 @@ class PedidoDeliveryController extends Controller
             $pedido = $this->bloquearPedidoParaGestion($pedido, $request->user());
 
             if (in_array((int) $pedido->estado_id, [3, 5], true)) {
-                abort(422, 'No se puede registrar pago en un pedido cancelado o no entregado.');
+                abort(422, 'No se puede registrar pago en un pedido no entregado.');
             }
-
-            $pagadoAntes = $this->montoPagadoPedido($pedido);
-            $saldoAntes = max(0, round((float) $pedido->total - $pagadoAntes, 2));
+            $totalCobro = $this->totalCobroPedido($pedido);
+            $pagadoAntes = min($totalCobro, $this->montoPagadoPedido($pedido));
+            $saldoAntes = max(0, round($totalCobro - $pagadoAntes, 2));
 
             if ($saldoAntes <= 0) {
                 return;
@@ -283,13 +440,13 @@ class PedidoDeliveryController extends Controller
 
             $montoRecibido = (float) $payload['monto'];
             $pagoAplicado = min($saldoAntes, $montoRecibido);
-            $pagadoDespues = min((float) $pedido->total, round($pagadoAntes + $pagoAplicado, 2));
+            $pagadoDespues = min($totalCobro, round($pagadoAntes + $pagoAplicado, 2));
 
             PedidoPago::create([
                 'pedido_id' => $pedido->pedido_id,
                 'registrado_por' => $request->user()->id,
                 'fecha_hora' => now(),
-                'estado_pago' => $pagadoDespues >= (float) $pedido->total ? 'COMPLETO' : 'PARCIAL',
+                'estado_pago' => $pagadoDespues >= $totalCobro ? 'COMPLETO' : 'PARCIAL',
                 'pago_parcial' => $pagoAplicado,
                 'vuelto' => max(0, round($montoRecibido - $saldoAntes, 2)),
             ]);
@@ -335,12 +492,7 @@ class PedidoDeliveryController extends Controller
 
         $pedidosBase = $this->anexarResumenPagos(Pedido::query()
             ->with(['cliente', 'detalles', 'pagos', 'delivery:usuario_id,rol_id,roles_permitidos,nombres,apellidos', 'vendedor:usuario_id,rol_id,roles_permitidos,nombres,apellidos'])
-            ->where('estado_id', '<>', 3)
-            ->where(function ($query) {
-                $query
-                    ->where('tipo_pedido', 'MESA')
-                    ->orWhere('estado_id', 2);
-            })
+            ->paraCartera()
             ->orderBy('fecha_hora_creacion')
             ->orderBy('pedido_id')
             ->get());
@@ -367,6 +519,11 @@ class PedidoDeliveryController extends Controller
         return response()->json($cuentas);
     }
 
+    public function cuentaPorCobrarCliente(Cliente $cliente)
+    {
+        return response()->json($this->construirCuentaCliente((int) $cliente->cliente_id));
+    }
+
     /**
      * Lista deudas antiguas de delivery para que el repartidor cobre pagos atrasados.
      */
@@ -377,7 +534,7 @@ class PedidoDeliveryController extends Controller
         $query = Pedido::query()
             ->with(['cliente', 'detalles', 'pagos', 'delivery:usuario_id,rol_id,roles_permitidos,nombres,apellidos', 'vendedor:usuario_id,rol_id,roles_permitidos,nombres,apellidos'])
             ->where('tipo_pedido', 'DELIVERY')
-            ->where('estado_id', 2)
+            ->whereIn('estado_id', [2, 6])
             ->whereDate('fecha_hora_creacion', '<', $hoy);
 
         if ($this->usuarioEsDelivery($request->user())) {
@@ -416,6 +573,118 @@ class PedidoDeliveryController extends Controller
     }
 
     /**
+     * Registra un cobro sobre la cuenta atrasada de un cliente.
+     *
+     * Por defecto aplica el dinero a los pedidos mas antiguos. El cliente
+     * puede indicar un pedido concreto; en ese caso no se permite que el
+     * monto se desborde hacia otro pedido sin que se elija el modo automatico.
+     */
+    public function registrarCobroAtrasadoDelivery(Request $request, Cliente $cliente)
+    {
+        $payload = $request->validate([
+            'monto' => ['required', 'numeric', 'gt:0', 'decimal:0,2'],
+            'modo' => ['nullable', Rule::in(['automatico', 'pedido'])],
+            'pedido_id' => ['nullable', 'integer', 'required_if:modo,pedido'],
+        ]);
+
+        $modo = $payload['modo'] ?? 'automatico';
+        $pedidoId = isset($payload['pedido_id']) ? (int) $payload['pedido_id'] : null;
+        $montoRecibido = round((float) $payload['monto'], 2);
+
+        $resultado = DB::transaction(function () use ($cliente, $modo, $pedidoId, $montoRecibido, $request) {
+            $hoy = now('America/Lima')->toDateString();
+
+            $query = Pedido::query()
+                ->with(['cliente', 'detalles', 'pagos'])
+                ->where('cliente_id', $cliente->cliente_id)
+                ->where('tipo_pedido', 'DELIVERY')
+                ->whereIn('estado_id', [2, 6])
+                ->whereDate('fecha_hora_creacion', '<', $hoy)
+                ->orderBy('fecha_hora_creacion')
+                ->orderBy('pedido_id')
+                ->lockForUpdate();
+
+            if ($this->usuarioEsDelivery($request->user())) {
+                $query->where(function ($subquery) use ($request) {
+                    $subquery
+                        ->whereNull('delivery_usuario_id')
+                        ->orWhere('delivery_usuario_id', $request->user()->id);
+                });
+            }
+
+            $pedidos = $this->anexarResumenPagos($query->get())
+                ->filter(fn (Pedido $pedido) => (float) $pedido->saldo_pendiente > 0)
+                ->values();
+
+            abort_if($pedidos->isEmpty(), 422, 'Este cliente no tiene cobros atrasados pendientes.');
+
+            $saldoTotal = round($pedidos->sum('saldo_pendiente'), 2);
+            abort_if($montoRecibido > $saldoTotal, 422, 'El monto supera el saldo pendiente de la cuenta.');
+
+            if ($modo === 'pedido') {
+                $pedidoSeleccionado = $pedidos->firstWhere('pedido_id', $pedidoId);
+                abort_if(!$pedidoSeleccionado, 422, 'El pedido seleccionado no pertenece a los cobros atrasados de este cliente.');
+                abort_if(
+                    $montoRecibido > (float) $pedidoSeleccionado->saldo_pendiente,
+                    422,
+                    'El monto supera el saldo del pedido seleccionado. Usa el modo automático para repartirlo entre pedidos.'
+                );
+                $pedidos = collect([$pedidoSeleccionado]);
+            }
+
+            $restante = $montoRecibido;
+            $aplicaciones = [];
+
+            foreach ($pedidos as $pedido) {
+                if ($restante <= 0) {
+                    break;
+                }
+
+                $pedidoBloqueado = $this->bloquearPedidoParaGestion($pedido, $request->user());
+                $totalCobro = $this->totalCobroPedido($pedidoBloqueado);
+                $pagadoAntes = min($totalCobro, $this->montoPagadoPedido($pedidoBloqueado));
+                $saldoAntes = max(0, round($totalCobro - $pagadoAntes, 2));
+                $pagoAplicado = min($saldoAntes, $restante);
+
+                if ($pagoAplicado <= 0) {
+                    continue;
+                }
+
+                $pagadoDespues = min($totalCobro, round($pagadoAntes + $pagoAplicado, 2));
+                $estadoPago = $pagadoDespues >= $totalCobro ? 'COMPLETO' : 'PARCIAL';
+
+                PedidoPago::create([
+                    'pedido_id' => $pedidoBloqueado->pedido_id,
+                    'registrado_por' => $request->user()->id,
+                    'fecha_hora' => now(),
+                    'estado_pago' => $estadoPago,
+                    'pago_parcial' => $pagoAplicado,
+                    'vuelto' => 0,
+                ]);
+
+                $restante = round($restante - $pagoAplicado, 2);
+                $aplicaciones[] = [
+                    'pedido_id' => (int) $pedidoBloqueado->pedido_id,
+                    'monto_aplicado' => round($pagoAplicado, 2),
+                    'estado_pago' => $estadoPago,
+                    'saldo_pendiente' => round(max(0, $totalCobro - $pagadoDespues), 2),
+                ];
+            }
+
+            return [
+                'modo' => $modo,
+                'monto_recibido' => $montoRecibido,
+                'monto_aplicado' => round($montoRecibido - $restante, 2),
+                'aplicaciones' => $aplicaciones,
+                'saldo_cuenta_antes' => $saldoTotal,
+                'saldo_cuenta_despues' => round($saldoTotal - ($montoRecibido - $restante), 2),
+            ];
+        });
+
+        return response()->json($resultado);
+    }
+
+    /**
      * Registra un pago de cliente y lo aplica primero a la deuda mas antigua.
      */
     public function registrarPagoCliente(Request $request, Cliente $cliente)
@@ -425,7 +694,7 @@ class PedidoDeliveryController extends Controller
         }
 
         $payload = $request->validate([
-            'monto' => ['required', 'numeric', 'gt:0'],
+            'monto' => ['required', 'numeric', 'gt:0', 'decimal:0,2'],
         ]);
 
         $montoRecibido = round((float) $payload['monto'], 2);
@@ -436,18 +705,17 @@ class PedidoDeliveryController extends Controller
             $pedidos = $this->anexarResumenPagos(Pedido::query()
                 ->with(['pagos'])
                 ->where('cliente_id', $cliente->cliente_id)
-                ->where('estado_id', '<>', 3)
-                ->where(function ($query) {
-                    $query
-                        ->where('tipo_pedido', 'MESA')
-                        ->orWhere('estado_id', 2);
-                })
+                ->paraCartera()
                 ->orderBy('fecha_hora_creacion')
                 ->orderBy('pedido_id')
                 ->lockForUpdate()
                 ->get())
                 ->filter(fn (Pedido $pedido) => (float) $pedido->saldo_pendiente > 0)
                 ->values();
+
+            $saldoTotal = round($pedidos->sum('saldo_pendiente'), 2);
+            abort_if($saldoTotal <= 0, 422, 'Este cliente ya no tiene saldo pendiente.');
+            abort_if($montoRecibido > $saldoTotal, 422, 'El monto supera el saldo pendiente de la cuenta.');
 
             foreach ($pedidos as $pedido) {
                 if ($restante <= 0) {
@@ -463,7 +731,7 @@ class PedidoDeliveryController extends Controller
                     'pedido_id' => $pedido->pedido_id,
                     'registrado_por' => $request->user()->id,
                     'fecha_hora' => now(),
-                    'estado_pago' => $pagadoDespues >= (float) $pedido->total ? 'COMPLETO' : 'PARCIAL',
+                    'estado_pago' => $pagadoDespues >= $this->totalCobroPedido($pedido) ? 'COMPLETO' : 'PARCIAL',
                     'pago_parcial' => $pagoAplicado,
                     'vuelto' => 0,
                 ]);
@@ -507,6 +775,7 @@ class PedidoDeliveryController extends Controller
 
         DB::transaction(function () use ($pedido, $payload, $request) {
             $pedido = $this->bloquearPedidoParaGestion($pedido, $request->user());
+            abort_if($pedido->tipo_pedido === 'MESA', 422, 'La evidencia de domicilio solo corresponde a Delivery.');
             $pedido->loadMissing('cliente');
 
             $fotoFrontisUrl = array_key_exists('foto_frontis_url', $payload) && trim((string) ($payload['foto_frontis_url'] ?? '')) !== ''
@@ -657,12 +926,20 @@ class PedidoDeliveryController extends Controller
 
         return $pedidos->map(function (Pedido $pedido) use ($comprobantes) {
             $total = (float) $pedido->total;
-            $pagado = min($total, $this->montoPagadoPedido($pedido));
-            $saldo = max(0, round($total - $pagado, 2));
+            $esNoEntregado = in_array((int) $pedido->estado_id, [3, 5], true);
+            $totalCobro = $esNoEntregado ? 0 : $this->totalCobroPedido($pedido);
+            $pagado = min($totalCobro, $this->montoPagadoPedido($pedido));
+            $saldo = $esNoEntregado ? 0 : max(0, round($totalCobro - $pagado, 2));
 
             $pedido->setAttribute('monto_pagado', round($pagado, 2));
             $pedido->setAttribute('saldo_pendiente', $saldo);
-            $pedido->setAttribute('estado_pago_calculado', $saldo <= 0 ? 'COMPLETO' : ($pagado > 0 ? 'PARCIAL' : 'PENDIENTE'));
+            $pedido->setAttribute('total_cobro', round($totalCobro, 2));
+            $pedido->setAttribute(
+                'estado_pago_calculado',
+                $esNoEntregado
+                    ? 'NO_APLICA'
+                    : ($saldo <= 0 ? 'COMPLETO' : ($pagado > 0 ? 'PARCIAL' : 'PENDIENTE'))
+            );
             $pedido->setAttribute('comprobante', $comprobantes->get($pedido->pedido_id));
 
             if ($pedido->relationLoaded('cliente') && $pedido->cliente) {
@@ -720,12 +997,7 @@ class PedidoDeliveryController extends Controller
         $pedidosBase = collect($pedidosBasePreCargados ?? $this->anexarResumenPagos(Pedido::query()
             ->with(['cliente', 'detalles', 'pagos', 'delivery:usuario_id,rol_id,roles_permitidos,nombres,apellidos', 'vendedor:usuario_id,rol_id,roles_permitidos,nombres,apellidos'])
             ->where('cliente_id', $clienteId)
-            ->where('estado_id', '<>', 3)
-            ->where(function ($query) {
-                $query
-                    ->where('tipo_pedido', 'MESA')
-                    ->orWhere('estado_id', 2);
-            })
+            ->paraCartera()
             ->orderBy('fecha_hora_creacion')
             ->orderBy('pedido_id')
             ->get()))
@@ -736,7 +1008,7 @@ class PedidoDeliveryController extends Controller
             ->values();
         $historial = collect($historialPreCargado ?? $this->historialPagos($pedidosBase))->values();
 
-        $total = round($pedidosBase->sum(fn (Pedido $pedido) => (float) $pedido->total), 2);
+        $total = round($pedidosBase->sum(fn (Pedido $pedido) => (float) ($pedido->total_cobro ?? $pedido->total)), 2);
         $pagado = round($pedidosBase->sum(fn (Pedido $pedido) => (float) $pedido->monto_pagado), 2);
         $saldo = round($pendientes->sum(fn (Pedido $pedido) => (float) $pedido->saldo_pendiente), 2);
 
@@ -762,9 +1034,72 @@ class PedidoDeliveryController extends Controller
             ->sum(fn (PedidoPago $pago) => (float) ($pago->pago_parcial ?? 0)), 2);
     }
 
+    private function totalCobroPedido(Pedido $pedido): float
+    {
+        if (in_array((int) $pedido->estado_id, [3, 5], true)) {
+            return 0;
+        }
+
+        if ($pedido->total_entregado !== null) {
+            return max(0, round((float) $pedido->total_entregado, 2));
+        }
+
+        return max(0, round((float) $pedido->total, 2));
+    }
+
+    private function construirDetalleEntregaParcial($detalles, array $cantidadesEntregadas): string
+    {
+        $lineas = $detalles
+            ->map(function (PedidoDetalle $detalle) use ($cantidadesEntregadas) {
+                $solicitada = round((float) $detalle->cantidad, 4);
+                $entregada = round((float) ($cantidadesEntregadas[(int) $detalle->pedido_detalle_id] ?? 0), 4);
+                if ($entregada >= $solicitada - 0.0001) {
+                    return null;
+                }
+
+                $cantidadEntregada = rtrim(rtrim(number_format($entregada, 2, '.', ''), '0'), '.');
+                $cantidadSolicitada = rtrim(rtrim(number_format($solicitada, 2, '.', ''), '0'), '.');
+
+                return $entregada > 0
+                    ? "{$detalle->descripcion}: entregado {$cantidadEntregada} de {$cantidadSolicitada} {$detalle->unidad}"
+                    : "{$detalle->descripcion}: no entregado";
+            })
+            ->filter()
+            ->values()
+            ->implode('; ');
+
+        return Str::limit('Entrega parcial. ' . $lineas, 250, '');
+    }
+
+    private function precioActualHuevo(int $productoId, int $clasificacionHuevoId, string $presentacion = 'UNIDAD'): ?float
+    {
+        $precio = DB::table('clasificaciones_huevo_precios')
+            ->join('clasificaciones_huevo as ch', 'ch.clasificacion_huevo_id', '=', 'clasificaciones_huevo_precios.clasificacion_huevo_id')
+            ->where('ch.producto_id', $productoId)
+            ->where('clasificaciones_huevo_precios.clasificacion_huevo_id', $clasificacionHuevoId)
+            ->where('clasificaciones_huevo_precios.presentacion', $presentacion)
+            ->where('clasificaciones_huevo_precios.activo', 1)
+            ->value('clasificaciones_huevo_precios.precio_venta');
+
+        return $precio === null ? null : (float) $precio;
+    }
+
+    private function factorPresentacionHuevo(string $presentacion): int
+    {
+        return match (strtoupper($presentacion)) {
+            'MEDIO_CASILLERO' => 15,
+            'CASILLERO' => 30,
+            'MEDIA_JAVA' => 180,
+            'JAVA' => 360,
+            default => 1,
+        };
+    }
+
     private function usuarioEsDelivery(?object $usuario): bool
     {
-        return ($usuario?->role ?? null) === 'delivery' || (int) ($usuario?->rol_id ?? 0) === 3;
+        // El permiso activo prevalece sobre el rol principal. Un delivery que
+        // tambien tenga permiso vendedor debe poder registrar al entrar como vendedor.
+        return ($usuario?->role ?? null) === 'delivery';
     }
 
     /**

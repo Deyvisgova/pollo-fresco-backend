@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -27,6 +28,7 @@ class Pedido extends Model
         'longitud',
         'foto_frontis_url',
         'total',
+        'total_entregado',
         'tipo_pedido',
         'mesa',
     ];
@@ -37,7 +39,17 @@ class Pedido extends Model
         'latitud' => 'decimal:7',
         'longitud' => 'decimal:7',
         'total' => 'decimal:2',
+        'total_entregado' => 'decimal:2',
     ];
+
+    public function scopeParaCartera(Builder $query): Builder
+    {
+        return $query
+            ->whereNotIn('estado_id', [3, 5])
+            ->where(fn (Builder $pedidos) => $pedidos
+                ->where('tipo_pedido', 'MESA')
+                ->orWhereIn('estado_id', [2, 6]));
+    }
 
     /**
      * Las fechas de pedidos se registran como hora local de Lima en columnas
