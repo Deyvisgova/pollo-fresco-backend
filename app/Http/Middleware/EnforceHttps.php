@@ -11,7 +11,7 @@ class EnforceHttps
     public function handle(Request $request, Closure $next): Response
     {
         if ((bool) config('app.force_https') && ! $request->isSecure()) {
-            return redirect()->secure($request->getRequestUri(), [], 308);
+            return redirect()->secure($request->getRequestUri(), 308);
         }
 
         return $next($request);

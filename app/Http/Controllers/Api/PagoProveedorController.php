@@ -78,6 +78,10 @@ class PagoProveedorController extends Controller
             $saldo = round($total - $pagado, 2);
             $estado = abs($saldo) < 0.0001 ? 'PAGADO' : 'PENDIENTE';
 
+            if ($estado !== 'PAGADO' || $entregas->count() !== count(array_unique($validated['entregas_ids']))) {
+                return response()->json(['message' => 'Revisa las entregas pendientes y el monto completo antes de pagar.'], 422);
+            }
+
             $proveedores = $entregas
                 ->map(fn (EntregaProveedor $entrega) => trim((string) ($entrega->proveedor?->nombres . ' ' . ($entrega->proveedor?->apellidos ?? ''))))
                 ->filter(fn (string $nombre) => $nombre !== '')
@@ -111,6 +115,23 @@ class PagoProveedorController extends Controller
             }
 
             $pago = PagoProveedor::create($dataPago);
+            if (Schema::hasTable('pagos_proveedor_detalles')) {
+                $pendiente = round($pagado, 2);
+                foreach ($entregas->sortBy('fecha_hora') as $entrega) {
+                    $aplicado = min($pendiente, (float) $entrega->costo_total);
+                    if ($aplicado <= 0) {
+                        continue;
+                    }
+                    DB::table('pagos_proveedor_detalles')->insert([
+                        'pago_id' => $pago->pago_id,
+                        'entrega_id' => $entrega->entrega_id,
+                        'monto_entrega' => $aplicado,
+                        'estado_pago_anterior' => 'PENDIENTE',
+                        'estado_pago_nuevo' => $estado,
+                    ]);
+                    $pendiente = round($pendiente - $aplicado, 2);
+                }
+            }
 
             if ($estado === 'PAGADO' && Schema::hasColumn('entregas_proveedor', 'estado_pago')) {
                 EntregaProveedor::whereIn('entrega_id', $entregas->pluck('entrega_id'))->update(['estado_pago' => 'PAGADO']);

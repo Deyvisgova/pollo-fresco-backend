@@ -107,12 +107,14 @@ class PedidoDeliveryController extends Controller
             'cliente_nuevo.direccion' => ['nullable', 'string', 'max:200'],
             'delivery_usuario_id' => ['nullable', 'integer', 'exists:usuarios,usuario_id'],
             'tipo_pedido' => ['nullable', Rule::in(['MESA', 'DELIVERY'])],
+            'tipo_operacion' => ['nullable', Rule::in(['VENTA', 'ENCARGO'])],
             // Mesa identifica una venta fiada; no representa una mesa fisica ni requiere numero.
             'mesa' => ['nullable', 'string', 'max:50'],
             'fecha_hora_creacion' => ['required', 'date'],
             'detalles' => ['required', 'array', 'min:1'],
             'detalles.*.cantidad' => ['required', 'numeric', 'min:0.01'],
             'detalles.*.producto_id' => ['nullable', 'integer', 'exists:productos,producto_id'],
+            'detalles.*.tipo_item' => ['nullable', Rule::in(['PROPIO', 'ENCARGO'])],
             'detalles.*.clasificacion_huevo_id' => ['nullable', 'integer', 'exists:clasificaciones_huevo,clasificacion_huevo_id'],
             'detalles.*.unidad' => ['required', 'string', 'max:11'],
             'detalles.*.descripcion' => ['required', 'string', 'max:120'],
@@ -140,6 +142,21 @@ class PedidoDeliveryController extends Controller
             ->get()
             ->keyBy('producto_id');
         foreach ($payload['detalles'] as $indice => $detalle) {
+            $tipoItem = $detalle['tipo_item'] ?? 'PROPIO';
+            if ($tipoItem === 'ENCARGO') {
+                if (! empty($detalle['producto_id'])) {
+                    return response()->json([
+                        'message' => 'Una línea de encargo debe registrarse sin seleccionar productos del catálogo.',
+                    ], 422);
+                }
+                $payload['detalles'][$indice]['producto_id'] = null;
+                $payload['detalles'][$indice]['clasificacion_huevo_id'] = null;
+                $payload['detalles'][$indice]['presentacion_venta'] = null;
+                $payload['detalles'][$indice]['cantidad_presentacion'] = null;
+                $payload['detalles'][$indice]['factor_conversion'] = null;
+                continue;
+            }
+
             $producto = ! empty($detalle['producto_id']) ? $productos->get((int) $detalle['producto_id']) : null;
             if (($producto->grupo_venta ?? '') === 'CONGELADO') {
                 if ($producto->precio_venta_kg === null) {
@@ -206,6 +223,7 @@ class PedidoDeliveryController extends Controller
                 'fecha_hora_entrega' => $esMesa ? now('America/Lima') : null,
                 'total' => 0,
                 'total_entregado' => $esMesa ? 0 : null,
+                'tipo_operacion' => 'VENTA',
             ]);
 
             $total = 0;
@@ -219,6 +237,7 @@ class PedidoDeliveryController extends Controller
                 PedidoDetalle::create([
                     'pedido_id' => $pedido->pedido_id,
                     'producto_id' => $detalle['producto_id'] ?? null,
+                    'tipo_item' => $detalle['tipo_item'] ?? 'PROPIO',
                     'clasificacion_huevo_id' => $detalle['clasificacion_huevo_id'] ?? null,
                     'cantidad' => $cantidad,
                     'cantidad_entregada' => $esMesa ? $cantidad : null,
@@ -1089,6 +1108,7 @@ class PedidoDeliveryController extends Controller
         return match (strtoupper($presentacion)) {
             'MEDIO_CASILLERO' => 15,
             'CASILLERO' => 30,
+            'CUARTO_JAVA' => 90,
             'MEDIA_JAVA' => 180,
             'JAVA' => 360,
             default => 1,

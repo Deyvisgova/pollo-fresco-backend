@@ -9,6 +9,7 @@ use Illuminate\Cookie\CookieJar;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Crypt;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
@@ -33,7 +34,12 @@ class AuthController extends Controller
             return response()->json(['message' => 'La contraseña actual no es correcta.'], 422);
         }
 
-        $user->forceFill(['password_hash' => Hash::make($validated['password'])])->save();
+        DB::transaction(function () use ($user, $validated) {
+            $user->forceFill(['password_hash' => Hash::make($validated['password'])])->save();
+            $token = $user->currentAccessToken();
+            $tokenId = $token instanceof \Laravel\Sanctum\PersonalAccessToken ? $token->getKey() : null;
+            $user->tokens()->when($tokenId, fn ($query) => $query->whereKeyNot($tokenId))->delete();
+        });
 
         return response()->json(['message' => 'Tu contraseña fue actualizada correctamente.']);
     }

@@ -128,13 +128,13 @@ Route::middleware(['auth:sanctum', 'active'])->group(function () {
         Route::get('gastos/categorias', [GastoController::class, 'categorias']);
         Route::post('gastos/categorias', [GastoController::class, 'guardarCategoria']);
         Route::post('gastos', [GastoController::class, 'guardarGasto']);
-        Route::post('gastos/capital', [GastoController::class, 'guardarCapital']);
-        Route::patch('gastos/capital/{capitalId}/anular', [GastoController::class, 'anularCapital']);
         Route::patch('gastos/{gastoId}/anular', [GastoController::class, 'eliminarGasto']);
         Route::delete('gastos/{gastoId}', [GastoController::class, 'eliminarGasto']);
-        Route::put('gastos/venta-pollo-gallina', [GastoController::class, 'guardarVentaPolloGallina']);
+        Route::get('gastos/cuadre', [GastoController::class, 'cuadre']);
+        Route::put('gastos/cuadre', [GastoController::class, 'guardarCuadre']);
         Route::post('gastos/cierre-mensual', [GastoController::class, 'cerrarMes']);
         Route::get('reportes/resumen', [ReporteController::class, 'resumen']);
+        Route::get('reportes/detalle', [ReporteController::class, 'detalle']);
         Route::get('reportes/pdf', [ReporteController::class, 'pdf']);
         Route::get('reportes/inicio', [ReporteController::class, 'inicio']);
 

@@ -7,11 +7,24 @@ use Illuminate\Support\Facades\Schema;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use App\Http\Controllers\Api\CmsPaginaPublicaController;
 use ReflectionMethod;
+use App\Models\User;
+use Illuminate\Support\Facades\Hash;
+use Laravel\Sanctum\Sanctum;
 use Tests\TestCase;
 
 class CmsCatalogoPublicoTest extends TestCase
 {
     use DatabaseTransactions;
+
+    private function ingresarComoAdministrador(): void
+    {
+        $admin = User::create([
+            'rol_id' => 1, 'roles_permitidos' => [1], 'activo' => true,
+            'usuario' => 'prueba_cms', 'nombres' => 'Prueba', 'apellidos' => 'Catálogo',
+            'email' => 'catalogo@example.test', 'password_hash' => Hash::make(bin2hex(random_bytes(24))),
+        ]);
+        Sanctum::actingAs($admin, ['role:admin']);
+    }
 
     public function test_product_photo_profile_remains_900_by_650(): void
     {
@@ -36,7 +49,7 @@ class CmsCatalogoPublicoTest extends TestCase
 
     public function test_admin_catalog_api_creates_updates_and_deletes_independent_entries(): void
     {
-        $this->withoutMiddleware();
+        $this->ingresarComoAdministrador();
         $datos = [
             'nombre' => 'Carne de chancho', 'categoria' => 'Carnes', 'precio_referencia' => 22.50,
             'descripcion' => 'Corte fresco', 'cms_multimedia_id' => null, 'visible' => true, 'orden' => 1,
@@ -64,7 +77,7 @@ class CmsCatalogoPublicoTest extends TestCase
 
     public function test_public_offer_uses_public_catalog_and_cms_does_not_expose_internal_products(): void
     {
-        $this->withoutMiddleware();
+        $this->ingresarComoAdministrador();
         $catalogoId = DB::table('cms_catalogo_publico')->insertGetId([
             'nombre' => 'Piedras decorativas', 'categoria' => 'Decoración', 'precio_referencia' => 15,
             'descripcion' => null, 'cms_multimedia_id' => null, 'visible' => true, 'orden' => 1,

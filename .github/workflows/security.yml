@@ -14,12 +14,44 @@ permissions:
 jobs:
   dependencies:
     runs-on: ubuntu-latest
+    services:
+      db:
+        image: mariadb:10.11
+        env:
+          MARIADB_DATABASE: pollo_fresco_testing
+          MARIADB_USER: pf_testing
+          MARIADB_PASSWORD: test-only
+          MARIADB_RANDOM_ROOT_PASSWORD: '1'
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s --health-timeout=5s --health-retries=15
+    env:
+      APP_ENV: testing
+      DB_CONNECTION: mysql
+      DB_HOST: 127.0.0.1
+      DB_DATABASE: pollo_fresco_testing
+      DB_USERNAME: pf_testing
+      DB_PASSWORD: test-only
+      CACHE_DRIVER: array
+      MAIL_MAILER: array
+      SESSION_DRIVER: array
     steps:
       - uses: actions/checkout@v4
       - uses: shivammathur/setup-php@v2
         with:
-          php-version: '8.2'
+          php-version: '8.4'
+          extensions: pdo_mysql, gd, intl, soap, zip, mbstring
           coverage: none
       - run: composer validate --strict
       - run: composer audit --locked
-
+      - run: composer install --no-interaction --prefer-dist --no-progress
+      - run: php artisan migrate --no-interaction
+      - run: php vendor/bin/phpunit
+      - name: Comprobar que las pruebas no dejen datos del negocio
+        env:
+          MYSQL_PWD: test-only
+        run: |
+          filas=$(mysql -h 127.0.0.1 -u pf_testing -N pollo_fresco_testing -e "SELECT (SELECT COUNT(*) FROM usuarios) + (SELECT COUNT(*) FROM clientes) + (SELECT COUNT(*) FROM pedidos) + (SELECT COUNT(*) FROM productos) + (SELECT COUNT(*) FROM proveedores) + (SELECT COUNT(*) FROM personal_access_tokens)")
+          test "$filas" = "0"

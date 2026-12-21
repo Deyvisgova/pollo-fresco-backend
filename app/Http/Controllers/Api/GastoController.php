@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Services\FondosService;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -13,22 +14,25 @@ use Illuminate\Validation\Rule;
 class GastoController extends Controller
 {
     private const FONDO_POLLO = 'POLLO_GALLINA';
-    private const FONDO_OTROS = 'CONGELADOS_HUEVOS';
 
     public function resumen(Request $request)
     {
+        $request->validate([
+            'fecha_desde' => 'required|date_format:Y-m-d',
+            'fecha_hasta' => 'required|date_format:Y-m-d|after_or_equal:fecha_desde',
+        ]);
         [$desde, $hasta] = $this->resolverRango($request);
-        $fondo = $request->query('fondo');
+        $hoy = Carbon::now('America/Lima')->toDateString();
+        $corte = min($hoy, $hasta);
+        $libro = (new FondosService)->cargar(min($desde, '2027-01-01', substr($corte, 0, 4).'-01-01'), $hasta);
 
-        return response()->json([
+        return response()->json($libro->resumen($desde, $hasta, $corte) + [
             'fecha_desde' => $desde,
             'fecha_hasta' => $hasta,
-            'fondos' => $this->armarFondos($desde, $hasta, $fondo),
-            'movimientos' => $this->movimientos($desde, $hasta, $fondo),
-            'auditoria' => $this->auditoria($desde, $hasta, $fondo),
+            'movimientos' => $this->movimientos($desde, $hasta, null),
+            'auditoria' => $this->auditoria($desde, $hasta, null),
             'categorias' => $this->categoriasBase(),
             'cierres_mensuales' => $this->cierresMensuales(),
-            'venta_pollo_gallina' => $this->ventaPolloGallina($request->query('fecha', Carbon::now('America/Lima')->toDateString())),
         ]);
     }
 
@@ -57,7 +61,7 @@ class GastoController extends Controller
             'gasto_categorias',
             $categoria->categoria_id ?? null,
             null,
-            'Categoria de gasto: ' . $nombre,
+            'Categoria de gasto: '.$nombre,
             $antes,
             $categoria
         );
@@ -71,13 +75,22 @@ class GastoController extends Controller
 
     public function guardarGasto(Request $request)
     {
+        return DB::transaction(function () use ($request) {
+            DB::table('gasto_control')->where('id', 1)->lockForUpdate()->first();
+
+            return $this->procesarGuardarGasto($request);
+        }, 3);
+    }
+
+    private function procesarGuardarGasto(Request $request)
+    {
         $validator = Validator::make($request->all(), [
-            'fondo' => ['required', Rule::in([self::FONDO_POLLO, self::FONDO_OTROS])],
+            'fondo' => ['required', Rule::in([self::FONDO_POLLO, 'HUEVOS', 'CONGELADO', 'GENERAL'])],
             'categoria_id' => ['nullable', 'integer', 'exists:gasto_categorias,categoria_id'],
             'categoria_nombre' => ['nullable', 'string', 'max:60'],
             'fecha' => ['required', 'date'],
             'descripcion' => ['required', 'string', 'max:200'],
-            'monto' => ['required', 'numeric', 'min:0.01'],
+            'monto' => ['required', 'numeric', 'min:0.01', 'max:99999999.99', 'decimal:0,2'],
             'nota' => ['nullable', 'string', 'max:250'],
         ]);
 
@@ -93,7 +106,7 @@ class GastoController extends Controller
 
         $categoriaId = $validated['categoria_id'] ?? null;
 
-        if (!$categoriaId && !empty($validated['categoria_nombre'])) {
+        if (! $categoriaId && ! empty($validated['categoria_nombre'])) {
             $nombre = trim((string) $validated['categoria_nombre']);
             DB::table('gasto_categorias')->updateOrInsert(['nombre' => $nombre], ['nombre' => $nombre]);
             $categoriaId = DB::table('gasto_categorias')->where('nombre', $nombre)->value('categoria_id');
@@ -118,7 +131,7 @@ class GastoController extends Controller
             'gastos',
             $gastoId,
             $validated['fondo'],
-            'Gasto registrado: ' . trim($validated['descripcion']),
+            'Gasto por S/ '.$validated['monto'].' · '.trim($validated['descripcion']),
             null,
             $gasto
         );
@@ -131,9 +144,18 @@ class GastoController extends Controller
 
     public function eliminarGasto(Request $request, int $gastoId)
     {
+        return DB::transaction(function () use ($request, $gastoId) {
+            DB::table('gasto_control')->where('id', 1)->lockForUpdate()->first();
+
+            return $this->procesarEliminarGasto($request, $gastoId);
+        }, 3);
+    }
+
+    private function procesarEliminarGasto(Request $request, int $gastoId)
+    {
         $gasto = DB::table('gastos')->where('gasto_id', $gastoId)->first();
 
-        if (!$gasto) {
+        if (! $gasto) {
             return response()->json(['message' => 'Gasto no encontrado.'], 404);
         }
 
@@ -162,7 +184,7 @@ class GastoController extends Controller
             'gastos',
             $gastoId,
             $gasto->fondo ?? null,
-            'Gasto anulado: ' . ($gasto->descripcion ?? ''),
+            'Gasto anulado #'.$gastoId.' · '.mb_substr($motivo, 0, 200),
             $gasto,
             $gastoAnulado
         );
@@ -170,182 +192,131 @@ class GastoController extends Controller
         return response()->json(['message' => 'Gasto anulado correctamente.']);
     }
 
-    public function guardarCapital(Request $request)
+    public function cuadre(Request $request)
     {
-        $validator = Validator::make($request->all(), [
-            'fondo' => ['required', Rule::in([self::FONDO_POLLO, self::FONDO_OTROS])],
-            'fecha' => ['required', 'date'],
-            'descripcion' => ['required', 'string', 'max:200'],
-            'monto' => ['required', 'numeric', 'min:0.01'],
-            'nota' => ['nullable', 'string', 'max:250'],
-        ]);
+        $fecha = $request->validate(['fecha' => 'required|date_format:Y-m-d'])['fecha'];
 
-        if ($validator->fails()) {
-            return response()->json(['message' => 'Datos invalidos', 'errors' => $validator->errors()], 422);
+        $dia = (new FondosService)->cargar($fecha, $fecha)->cuadre($fecha);
+        $id = DB::table('gasto_cuadres')->where('fecha', $fecha)->value('id');
+        $dia['historial'] = [];
+        if ($id) {
+            $dia['historial'] = DB::table('gasto_auditoria as a')
+                ->leftJoin('usuarios as u', 'u.usuario_id', '=', 'a.usuario_id')
+                ->where('a.entidad', 'gasto_cuadres')->where('a.entidad_id', $id)
+                ->whereIn('a.accion', ['CUADRE_REGISTRADO', 'CUADRE_CORREGIDO'])
+                ->select('a.accion', 'a.datos_antes', 'a.datos_despues', 'a.creado_en', 'u.nombres', 'u.apellidos', 'u.usuario')
+                ->orderByDesc('a.auditoria_id')->limit(100)->get()->map(function ($a) {
+                    $antes = json_decode($a->datos_antes ?? '{}', true);
+                    $despues = json_decode($a->datos_despues ?? '{}', true);
+                    $previo = (float) ($antes['mostrador'] ?? 0);
+                    $actual = (float) ($despues['mostrador'] ?? 0);
+                    $nombre = trim(($a->nombres ?? '').' '.($a->apellidos ?? ''));
+
+                    return [
+                        'accion' => $a->accion,
+                        'importe' => round($actual - $previo, 2),
+                        'acumulado' => $actual,
+                        'fecha_hora' => $a->creado_en,
+                        'usuario' => $nombre ?: ($a->usuario ?? 'Usuario'),
+                        'nota' => $despues['nota'] ?? '',
+                    ];
+                })->all();
         }
 
-        $validated = $validator->validated();
-        $fechaCapital = Carbon::parse($validated['fecha'])->toDateString();
-        if ($this->periodoEstaCerrado($fechaCapital)) {
-            return response()->json(['message' => 'Este mes ya esta cerrado. No se puede agregar capital en ese periodo.'], 409);
-        }
-
-        $capitalId = DB::table('gasto_capitales')->insertGetId([
-            'usuario_id' => $request->user()->usuario_id,
-            'fondo' => $validated['fondo'],
-            'fecha' => $fechaCapital,
-            'monto' => (float) $validated['monto'],
-            'descripcion' => trim($validated['descripcion']),
-            'nota' => isset($validated['nota']) ? trim((string) $validated['nota']) : null,
-            'estado' => 'ACTIVO',
-            'creado_en' => now(),
-        ]);
-
-        $capital = DB::table('gasto_capitales')->where('capital_id', $capitalId)->first();
-        $this->registrarAuditoria(
-            $request,
-            'CAPITAL_AGREGADO',
-            'gasto_capitales',
-            $capitalId,
-            $validated['fondo'],
-            'Capital agregado: ' . trim($validated['descripcion']),
-            null,
-            $capital
-        );
-
-        return response()->json([
-            'message' => 'Capital agregado correctamente.',
-            'capital' => $capital,
-        ], 201);
+        return response()->json($dia);
     }
 
-    public function anularCapital(Request $request, int $capitalId)
+    public function guardarCuadre(Request $request)
     {
-        $capital = DB::table('gasto_capitales')->where('capital_id', $capitalId)->first();
+        return DB::transaction(function () use ($request) {
+            DB::table('gasto_control')->where('id', 1)->lockForUpdate()->first();
 
-        if (!$capital) {
-            return response()->json(['message' => 'Capital no encontrado.'], 404);
-        }
-
-        if (($capital->estado ?? 'ACTIVO') === 'ANULADO') {
-            return response()->json(['message' => 'Este capital ya esta anulado.'], 409);
-        }
-
-        if ($this->periodoEstaCerrado($capital->fecha)) {
-            return response()->json(['message' => 'Este mes ya esta cerrado. No se puede anular capital de ese periodo.'], 409);
-        }
-
-        $motivo = trim((string) $request->input('motivo', 'Anulacion sin detalle'));
-        DB::table('gasto_capitales')
-            ->where('capital_id', $capitalId)
-            ->update([
-                'estado' => 'ANULADO',
-                'anulado_en' => now(),
-                'anulado_por' => $request->user()->usuario_id,
-                'motivo_anulacion' => $motivo,
-            ]);
-
-        $capitalAnulado = DB::table('gasto_capitales')->where('capital_id', $capitalId)->first();
-        $this->registrarAuditoria(
-            $request,
-            'CAPITAL_ANULADO',
-            'gasto_capitales',
-            $capitalId,
-            $capital->fondo ?? null,
-            'Capital anulado: ' . ($capital->descripcion ?? ''),
-            $capital,
-            $capitalAnulado
-        );
-
-        return response()->json(['message' => 'Capital anulado correctamente.']);
+            return $this->procesarGuardarCuadre($request);
+        }, 3);
     }
 
-    public function guardarVentaPolloGallina(Request $request)
+    private function procesarGuardarCuadre(Request $request)
     {
-        $validated = $request->validate([
-            'fecha' => ['required', 'date'],
-            'venta_pollo' => ['nullable', 'numeric', 'min:0'],
-            'venta_gallina' => ['nullable', 'numeric', 'min:0'],
-            'observacion' => ['nullable', 'string', 'max:250'],
+        $datos = $request->validate([
+            'fecha' => ['required', 'date_format:Y-m-d', 'before_or_equal:'.Carbon::now('America/Lima')->toDateString()],
+            'total' => 'required_without:incremento|nullable|numeric|decimal:0,2|min:0|max:999999999.99',
+            'incremento' => 'nullable|numeric|decimal:0,2|min:0.01|max:999999999.99',
+            'conocido' => 'required|numeric',
+            'version' => 'required|integer|min:0',
+            'nota' => 'nullable|string|max:250',
         ]);
-
-        $usuarioId = $request->user()->usuario_id;
-        $fecha = Carbon::parse($validated['fecha'])->toDateString();
+        $fecha = $datos['fecha'];
         if ($this->periodoEstaCerrado($fecha)) {
-            return response()->json(['message' => 'Este mes ya esta cerrado. No se pueden agregar ventas en ese periodo.'], 409);
+            return response()->json(['message' => 'El mes está cerrado.'], 409);
         }
-
-        $antes = DB::table('ventas_pollo_gallina_diarias')
-            ->where('usuario_id', $usuarioId)
-            ->where('fecha', $fecha)
-            ->first();
-
-        $montoPollo = (float) ($validated['venta_pollo'] ?? 0);
-        $montoGallina = (float) ($validated['venta_gallina'] ?? 0);
-        $observacion = isset($validated['observacion']) ? trim((string) $validated['observacion']) : null;
-
-        if ($antes) {
-            DB::table('ventas_pollo_gallina_diarias')
-                ->where('venta_pg_id', $antes->venta_pg_id)
-                ->update([
-                    'venta_pollo' => (float) $antes->venta_pollo + $montoPollo,
-                    'venta_gallina' => (float) $antes->venta_gallina + $montoGallina,
-                    'observacion' => $this->unirObservaciones($antes->observacion ?? null, $observacion),
-                    'actualizado_en' => now(),
-                ]);
-        } else {
-            DB::table('ventas_pollo_gallina_diarias')->insert([
-                'usuario_id' => $usuarioId,
-                'fecha' => $fecha,
-                'venta_pollo' => $montoPollo,
-                'venta_gallina' => $montoGallina,
-                'observacion' => $observacion,
-                'creado_en' => now(),
-                'actualizado_en' => now(),
-            ]);
+        $antes = DB::table('gasto_cuadres')->where('fecha', $fecha)->lockForUpdate()->first();
+        $dia = (new FondosService)->cargar($fecha, $fecha)->cuadre($fecha);
+        $incremento = isset($datos['incremento']);
+        if ((int) $datos['version'] !== $dia['version'] || (! $incremento && round($datos['conocido'] - $dia['conocido'], 2) != 0)) {
+            return response()->json(['message' => 'Cambió el cuadre o los cobros. Actualiza el día antes de guardar.'], 409);
         }
-
-        $venta = $this->ventaPolloGallina($fecha, $usuarioId);
-        $this->registrarAuditoria(
-            $request,
-            $antes ? 'VENTA_POLLO_GALLINA_SUMADA' : 'VENTA_POLLO_GALLINA_REGISTRADA',
-            'ventas_pollo_gallina_diarias',
-            $venta->venta_pg_id ?? null,
-            self::FONDO_POLLO,
-            'Venta agregada pollo/gallina del ' . $fecha,
-            $antes,
-            $venta
-        );
-
-        return response()->json([
-            'message' => 'Venta de pollo y gallina sumada correctamente.',
-            'venta' => $venta,
+        $mostrador = $incremento ? round($dia['mostrador'] + $datos['incremento'], 2) : round($datos['total'] - $dia['conocido'], 2);
+        $total = round($mostrador + $dia['conocido'], 2);
+        if ($mostrador < 0 || $total > 999999999.99 || ($antes && ! $incremento && ! trim($datos['nota'] ?? ''))) {
+            return response()->json(['message' => 'Revisa el total e indica el motivo si corriges un cuadre.'], 422);
+        }
+        DB::table('gasto_cuadres')->updateOrInsert(['fecha' => $fecha], [
+            'usuario_id' => $request->user()->usuario_id, 'total' => $total,
+            'mostrador' => $mostrador, 'version' => $dia['version'] + 1,
+            'nota' => $datos['nota'] ?? null, 'created_at' => $antes->created_at ?? now(), 'updated_at' => now(),
         ]);
+        $nuevo = DB::table('gasto_cuadres')->where('fecha', $fecha)->first();
+        $this->registrarAuditoria($request, $antes ? 'CUADRE_CORREGIDO' : 'CUADRE_REGISTRADO', 'gasto_cuadres',
+            $nuevo->id, self::FONDO_POLLO, "Cuadre $fecha · S/ {$nuevo->total} ".($nuevo->nota ?? ''), $antes, $nuevo);
+
+        return response()->json(['message' => 'Cuadre guardado.']);
     }
 
     public function cerrarMes(Request $request)
+    {
+        return DB::transaction(function () use ($request) {
+            DB::table('gasto_control')->where('id', 1)->lockForUpdate()->first();
+
+            return $this->procesarCerrarMes($request);
+        }, 3);
+    }
+
+    private function procesarCerrarMes(Request $request)
     {
         $validated = $request->validate([
             'periodo' => ['required', 'date_format:Y-m'],
             'observacion' => ['nullable', 'string', 'max:250'],
         ]);
 
-        $inicio = Carbon::createFromFormat('Y-m-d', $validated['periodo'] . '-01');
+        $inicio = Carbon::createFromFormat('Y-m-d', $validated['periodo'].'-01');
         $desde = $inicio->copy()->startOfMonth()->toDateString();
         $hasta = $inicio->copy()->endOfMonth()->toDateString();
         if (DB::table('gasto_cierres_mensuales')->where('periodo', $validated['periodo'])->exists()) {
             return response()->json(['message' => 'Este mes ya fue cerrado.'], 409);
         }
 
-        $fondos = $this->armarFondos($desde, $hasta, null);
-        $pollo = $fondos[self::FONDO_POLLO];
-        $otros = $fondos[self::FONDO_OTROS];
+        if ($hasta > Carbon::now('America/Lima')->toDateString()) {
+            return response()->json(['message' => 'Espera al último día del mes para cerrar.'], 422);
+        }
+        $libro = (new FondosService)->cargar(min('2027-01-01', substr($desde, 0, 4).'-01-01'), $hasta);
+        $resumen = $libro->resumen($desde, $hasta, $hasta);
+        foreach ($resumen['diario'] as $fila) {
+            if ($fila['diferencia'] != 0) {
+                return response()->json(['message' => 'Revisa el cuadre del '.$fila['fecha'].'. Cambiaron los cobros.'], 409);
+            }
+        }
+        $pollo = $resumen['fondos'][self::FONDO_POLLO];
+        $otros = [];
+        foreach (['ventas', 'costos', 'ganancia', 'gastos', 'saldo_periodo'] as $campo) {
+            $otros[$campo] = round($resumen['fondos']['GENERAL'][$campo] - $pollo[$campo], 2);
+        }
 
         $payload = [
             'usuario_id' => $request->user()->usuario_id,
             'periodo' => $validated['periodo'],
             'fecha_desde' => $desde,
             'fecha_hasta' => $hasta,
+            'resumen_json' => json_encode($libro->cierre($desde, $hasta), JSON_THROW_ON_ERROR),
             'pollo_ventas' => $pollo['ventas'],
             'pollo_costos' => $pollo['costos'],
             'pollo_ganancia' => $pollo['ganancia'],
@@ -370,7 +341,7 @@ class GastoController extends Controller
             'gasto_cierres_mensuales',
             $cierre->cierre_id ?? null,
             null,
-            'Cierre mensual ' . $validated['periodo'],
+            'Cierre mensual '.$validated['periodo'],
             $antes,
             $cierre
         );
@@ -379,169 +350,6 @@ class GastoController extends Controller
             'message' => 'Mes cerrado correctamente.',
             'cierre' => $cierre,
         ]);
-    }
-
-    private function armarFondos(string $desde, string $hasta, ?string $fondoFiltro): array
-    {
-        $fondos = [
-            self::FONDO_POLLO => $this->calcularPolloGallina($desde, $hasta),
-            self::FONDO_OTROS => $this->calcularCongeladosHuevos($desde, $hasta),
-        ];
-
-        foreach ($fondos as $codigo => $datos) {
-            $gastos = $this->sumarGastos($codigo, $desde, $hasta);
-            $capital = $this->sumarCapital($codigo, $desde, $hasta);
-            $pagosCompras = $codigo === self::FONDO_POLLO
-                ? (float) $datos['costos']
-                : $this->sumarComprasOtrosProductos($desde, $hasta);
-            $saldoTotal = $this->calcularSaldoTotal($codigo);
-            $fondos[$codigo] = array_merge($datos, [
-                'codigo' => $codigo,
-                'nombre' => $codigo === self::FONDO_POLLO ? 'Pollo + Gallina' : 'Congelados + Huevos',
-                'capital' => $capital,
-                'pagos_compras' => round($pagosCompras, 2),
-                'gastos' => $gastos,
-                'saldo_periodo' => round($capital + $datos['ventas'] - $pagosCompras - $gastos, 2),
-                'saldo_disponible' => $saldoTotal,
-            ]);
-        }
-
-        if ($fondoFiltro && isset($fondos[$fondoFiltro])) {
-            return [$fondoFiltro => $fondos[$fondoFiltro]];
-        }
-
-        return $fondos;
-    }
-
-    private function calcularPolloGallina(string $desde, string $hasta): array
-    {
-        $ventas = (float) DB::table('ventas_pollo_gallina_diarias')
-            ->whereBetween('fecha', [$desde, $hasta])
-            ->selectRaw('COALESCE(SUM(venta_pollo + venta_gallina), 0) as total')
-            ->value('total');
-
-        $compras = (float) DB::table('entregas_proveedor')
-            ->whereBetween(DB::raw('DATE(fecha_hora)'), [$desde, $hasta])
-            ->where(function ($query) {
-                $query
-                    ->whereRaw('UPPER(tipo) LIKE ?', ['%POLLO%'])
-                    ->orWhereRaw('UPPER(tipo) LIKE ?', ['%GALLINA%']);
-            })
-            ->sum('costo_total');
-
-        return [
-            'ventas' => round($ventas, 2),
-            'costos' => round($compras, 2),
-            'ganancia' => round($ventas - $compras, 2),
-        ];
-    }
-
-    private function calcularCongeladosHuevos(string $desde, string $hasta): array
-    {
-        $usaCostoTotalCompra = Schema::hasColumn('compras_lote_detalle', 'costo_total_compra');
-        $usaConsumosPorLote = Schema::hasTable('otros_productos_venta_lotes_consumos');
-        $formulaCosto = $usaCostoTotalCompra
-            ? "
-                CASE
-                    WHEN p.grupo_venta = 'HUEVOS'
-                        AND cld.cantidad_presentacion IS NOT NULL
-                        AND cld.factor_conversion IS NOT NULL
-                        AND (cld.cantidad_presentacion * cld.factor_conversion) > 0
-                    THEN opvd.cantidad * (
-                        COALESCE(cld.costo_total_compra, cld.costo_kilo * (cld.cantidad_presentacion * cld.factor_conversion))
-                        / (cld.cantidad_presentacion * cld.factor_conversion)
-                    )
-                    ELSE opvd.cantidad * COALESCE(cld.costo_kilo, 0)
-                END
-            "
-            : 'opvd.cantidad * COALESCE(cld.costo_kilo, 0)';
-
-        $query = DB::table('otros_productos_ventas_diarias as opvd')
-            ->join('productos as p', 'p.producto_id', '=', 'opvd.producto_id')
-            ->leftJoin('compras_lote_detalle as cld', 'cld.compra_lote_detalle_id', '=', 'opvd.compra_lote_detalle_id')
-            ->whereBetween(DB::raw('DATE(opvd.fecha_hora)'), [$desde, $hasta])
-            ->whereIn('p.grupo_venta', ['HUEVOS', 'CONGELADO'])
-            ->selectRaw('COALESCE(SUM(opvd.total), 0) as ventas');
-
-        if ($usaConsumosPorLote) {
-            $costosPorVenta = DB::table('otros_productos_venta_lotes_consumos')
-                ->select('venta_op_diaria_id')
-                ->selectRaw('SUM(costo_total) as costo_total')
-                ->groupBy('venta_op_diaria_id');
-
-            $query
-                ->leftJoinSub($costosPorVenta, 'consumos', function ($join) {
-                    $join->on('consumos.venta_op_diaria_id', '=', 'opvd.venta_op_diaria_id');
-                })
-                ->selectRaw("COALESCE(SUM(COALESCE(consumos.costo_total, $formulaCosto)), 0) as costos");
-        } else {
-            $query->selectRaw("COALESCE(SUM($formulaCosto), 0) as costos");
-        }
-
-        $row = $query->first();
-
-        $ventas = (float) ($row->ventas ?? 0);
-        $costos = (float) ($row->costos ?? 0);
-
-        return [
-            'ventas' => round($ventas, 2),
-            'costos' => round($costos, 2),
-            'ganancia' => round($ventas - $costos, 2),
-        ];
-    }
-
-    private function calcularSaldoTotal(string $fondo): float
-    {
-        $desde = '2000-01-01';
-        $hasta = '2999-12-31';
-        $datos = $fondo === self::FONDO_POLLO
-            ? $this->calcularPolloGallina($desde, $hasta)
-            : $this->calcularCongeladosHuevos($desde, $hasta);
-        $pagosCompras = $fondo === self::FONDO_POLLO
-            ? (float) $datos['costos']
-            : $this->sumarComprasOtrosProductos($desde, $hasta);
-
-        return round($this->sumarCapital($fondo, $desde, $hasta) + $datos['ventas'] - $pagosCompras - $this->sumarGastos($fondo, $desde, $hasta), 2);
-    }
-
-    private function sumarGastos(string $fondo, string $desde, string $hasta): float
-    {
-        return round((float) DB::table('gastos')
-            ->where('fondo', $fondo)
-            ->where('estado', 'ACTIVO')
-            ->whereBetween('fecha', [$desde, $hasta])
-            ->sum('monto'), 2);
-    }
-
-    private function sumarCapital(string $fondo, string $desde, string $hasta): float
-    {
-        if (!Schema::hasTable('gasto_capitales')) {
-            return 0;
-        }
-
-        return round((float) DB::table('gasto_capitales')
-            ->where('fondo', $fondo)
-            ->where('estado', 'ACTIVO')
-            ->whereBetween('fecha', [$desde, $hasta])
-            ->sum('monto'), 2);
-    }
-
-    private function sumarComprasOtrosProductos(string $desde, string $hasta): float
-    {
-        if (!Schema::hasTable('compras_lote') || !Schema::hasTable('compras_lote_detalle')) {
-            return 0;
-        }
-
-        $usaCostoTotalCompra = Schema::hasColumn('compras_lote_detalle', 'costo_total_compra');
-        $formula = $usaCostoTotalCompra
-            ? 'COALESCE(cld.costo_total_compra, cld.costo_kilo * cld.cantidad)'
-            : 'cld.costo_kilo * cld.cantidad';
-
-        return round((float) DB::table('compras_lote as cl')
-            ->join('compras_lote_detalle as cld', 'cl.compra_lote_id', '=', 'cld.compra_lote_id')
-            ->whereBetween('cl.fecha_ingreso', [$desde, $hasta])
-            ->selectRaw("COALESCE(SUM($formula), 0) as total")
-            ->value('total'), 2);
     }
 
     private function movimientos(string $desde, string $hasta, ?string $fondoFiltro): array
@@ -563,7 +371,7 @@ class GastoController extends Controller
             ->when($fondoFiltro, fn ($query) => $query->where('g.fondo', $fondoFiltro))
             ->orderByDesc('g.fecha')
             ->orderByDesc('g.gasto_id')
-            ->limit(80)
+
             ->get()
             ->map(function ($item) {
                 return [
@@ -581,53 +389,12 @@ class GastoController extends Controller
             })
             ->all();
 
-        $capitales = $this->movimientosCapital($desde, $hasta, $fondoFiltro);
         $compras = $this->movimientosCompras($desde, $hasta, $fondoFiltro);
 
-        return collect([...$gastos, ...$capitales, ...$compras])
+        return collect([...$gastos, ...$compras])
             ->sortByDesc('fecha')
-            ->take(120)
+
             ->values()
-            ->all();
-    }
-
-    private function movimientosCapital(string $desde, string $hasta, ?string $fondoFiltro): array
-    {
-        if (!Schema::hasTable('gasto_capitales')) {
-            return [];
-        }
-
-        return DB::table('gasto_capitales')
-            ->select([
-                'capital_id as id',
-                'fecha',
-                'fondo',
-                'descripcion as titulo',
-                'monto',
-                'nota',
-                'estado',
-                'motivo_anulacion',
-            ])
-            ->whereBetween('fecha', [$desde, $hasta])
-            ->when($fondoFiltro, fn ($query) => $query->where('fondo', $fondoFiltro))
-            ->orderByDesc('fecha')
-            ->orderByDesc('capital_id')
-            ->limit(80)
-            ->get()
-            ->map(function ($item) {
-                return [
-                    'id' => (int) $item->id,
-                    'fecha' => $item->fecha,
-                    'fondo' => $item->fondo,
-                    'tipo' => 'CAPITAL',
-                    'titulo' => $item->titulo,
-                    'categoria' => 'Capital agregado',
-                    'monto' => (float) $item->monto,
-                    'nota' => $item->nota,
-                    'estado' => $item->estado ?? 'ACTIVO',
-                    'motivo_anulacion' => $item->motivo_anulacion,
-                ];
-            })
             ->all();
     }
 
@@ -635,12 +402,12 @@ class GastoController extends Controller
     {
         $movimientos = [];
 
-        if (!$fondoFiltro || $fondoFiltro === self::FONDO_POLLO) {
+        if (! $fondoFiltro || $fondoFiltro === self::FONDO_POLLO) {
             $movimientos = array_merge($movimientos, DB::table('entregas_proveedor')
                 ->select([
                     'entrega_id as id',
                     DB::raw('DATE(fecha_hora) as fecha'),
-                    DB::raw("'" . self::FONDO_POLLO . "' as fondo"),
+                    DB::raw("'".self::FONDO_POLLO."' as fondo"),
                     DB::raw("CONCAT('Compra ', COALESCE(tipo, 'pollo/gallina')) as titulo"),
                     'costo_total as monto',
                     DB::raw('NULL as nota'),
@@ -653,13 +420,13 @@ class GastoController extends Controller
                         ->whereRaw('UPPER(tipo) LIKE ?', ['%POLLO%'])
                         ->orWhereRaw('UPPER(tipo) LIKE ?', ['%GALLINA%']);
                 })
-                ->limit(80)
+
                 ->get()
                 ->map(fn ($item) => $this->formatearMovimientoCompra($item))
                 ->all());
         }
 
-        if ((!$fondoFiltro || $fondoFiltro === self::FONDO_OTROS) && Schema::hasTable('compras_lote') && Schema::hasTable('compras_lote_detalle')) {
+        if (Schema::hasTable('compras_lote') && Schema::hasTable('compras_lote_detalle')) {
             $usaCostoTotalCompra = Schema::hasColumn('compras_lote_detalle', 'costo_total_compra');
             $formula = $usaCostoTotalCompra
                 ? 'COALESCE(cld.costo_total_compra, cld.costo_kilo * cld.cantidad)'
@@ -671,7 +438,7 @@ class GastoController extends Controller
                 ->select([
                     'cld.compra_lote_detalle_id as id',
                     'cl.fecha_ingreso as fecha',
-                    DB::raw("'" . self::FONDO_OTROS . "' as fondo"),
+                    'p.grupo_venta as fondo',
                     DB::raw("CONCAT('Compra ', p.nombre) as titulo"),
                     DB::raw("$formula as monto"),
                     'cl.codigo_comprobante as nota',
@@ -679,7 +446,7 @@ class GastoController extends Controller
                     DB::raw('NULL as motivo_anulacion'),
                 ])
                 ->whereBetween('cl.fecha_ingreso', [$desde, $hasta])
-                ->limit(80)
+
                 ->get()
                 ->map(fn ($item) => $this->formatearMovimientoCompra($item))
                 ->all());
@@ -696,7 +463,7 @@ class GastoController extends Controller
             'fondo' => $item->fondo,
             'tipo' => 'COMPRA',
             'titulo' => $item->titulo,
-            'categoria' => 'Pago de compra',
+            'categoria' => $item->fondo === self::FONDO_POLLO ? 'Reserva de proveedor' : 'Compra de lote',
             'monto' => (float) $item->monto,
             'nota' => $item->nota,
             'estado' => $item->estado ?? 'ACTIVO',
@@ -724,10 +491,10 @@ class GastoController extends Controller
             ->when($fondoFiltro, fn ($query) => $query->where('ga.fondo', $fondoFiltro))
             ->orderByDesc('ga.creado_en')
             ->orderByDesc('ga.auditoria_id')
-            ->limit(120)
+
             ->get()
             ->map(function ($item) {
-                $nombre = trim((string) (($item->nombres ?? '') . ' ' . ($item->apellidos ?? '')));
+                $nombre = trim((string) (($item->nombres ?? '').' '.($item->apellidos ?? '')));
 
                 return [
                     'auditoria_id' => (int) $item->auditoria_id,
@@ -746,31 +513,25 @@ class GastoController extends Controller
     private function cierresMensuales()
     {
         return DB::table('gasto_cierres_mensuales')
-            ->orderByDesc('periodo')
-            ->limit(24)
-            ->get();
+            ->orderByDesc('periodo')->get()->map(function ($c) {
+                $datos = json_decode($c->resumen_json ?? '{}', true);
+                $c->neta = $datos['fondos']['GENERAL']['ganancia'] ?? null;
+                $c->reserva = $datos['reserva'] ?? null;
+                unset($c->resumen_json);
+
+                return $c;
+            });
     }
 
     private function categoriasBase()
     {
         $base = ['Personal', 'Local', 'Servicios', 'Comida', 'Ropa', 'Transporte', 'Compras personales', 'Otros'];
 
-        foreach ($base as $nombre) {
-            DB::table('gasto_categorias')->updateOrInsert(['nombre' => $nombre], ['nombre' => $nombre]);
+        if (! DB::table('gasto_categorias')->exists()) {
+            DB::table('gasto_categorias')->insertOrIgnore(array_map(fn ($nombre) => ['nombre' => $nombre], $base));
         }
 
         return DB::table('gasto_categorias')->orderBy('nombre')->get();
-    }
-
-    private function ventaPolloGallina(string $fecha, ?int $usuarioId = null)
-    {
-        $query = DB::table('ventas_pollo_gallina_diarias')->where('fecha', Carbon::parse($fecha)->toDateString());
-
-        if ($usuarioId) {
-            $query->where('usuario_id', $usuarioId);
-        }
-
-        return $query->first();
     }
 
     private function resolverRango(Request $request): array
@@ -783,22 +544,6 @@ class GastoController extends Controller
             Carbon::parse($desde)->toDateString(),
             Carbon::parse($hasta)->toDateString(),
         ];
-    }
-
-    private function unirObservaciones(?string $actual, ?string $nueva): ?string
-    {
-        $actual = trim((string) $actual);
-        $nueva = trim((string) $nueva);
-
-        if ($nueva === '') {
-            return $actual !== '' ? $actual : null;
-        }
-
-        if ($actual === '') {
-            return $nueva;
-        }
-
-        return mb_substr($actual . ' | ' . $nueva, 0, 250);
     }
 
     private function periodoEstaCerrado(string $fecha): bool
@@ -826,7 +571,7 @@ class GastoController extends Controller
             'entidad' => $entidad,
             'entidad_id' => $entidadId,
             'fondo' => $fondo,
-            'descripcion' => $descripcion,
+            'descripcion' => mb_substr($descripcion, 0, 250),
             'datos_antes' => $antes ? json_encode($antes, JSON_UNESCAPED_UNICODE) : null,
             'datos_despues' => $despues ? json_encode($despues, JSON_UNESCAPED_UNICODE) : null,
             'creado_en' => now(),

@@ -27,7 +27,13 @@ class VentasDiariasService
             return;
         }
 
-        $detalles = DB::table('pedido_detalle')->where('pedido_id', $pedidoId)->orderBy('pedido_detalle_id')->get();
+        $detalles = DB::table('pedido_detalle')
+            ->where('pedido_id', $pedidoId)
+            ->where(function ($query) {
+                $query->whereNull('tipo_item')->orWhere('tipo_item', '<>', 'ENCARGO');
+            })
+            ->orderBy('pedido_detalle_id')
+            ->get();
         if ((int) $pedido->estado_id === 6) {
             $detalles = $detalles
                 ->map(function ($detalle) {

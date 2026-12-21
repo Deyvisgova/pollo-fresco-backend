@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
 use App\Services\ConfiguracionEmpresaService;
+use App\Services\FondosService;
 use Barryvdh\DomPDF\Facade\Pdf;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
@@ -19,10 +20,11 @@ class ReporteController extends Controller
     public function inicio(Request $request)
     {
         [$desde, $hasta] = $this->resolverRango($request);
-        $datos = $this->resumen($request)->getData(true);
+        $libro = (new FondosService())->cargar($desde, $hasta);
+        $datos = $this->datosResumen($desde, $hasta, $libro)->getData(true);
         $resumen = $datos['resumen'];
 
-        $ventasDiarias = $this->ventasPorDia($desde, $hasta);
+        $ventasDiarias = $this->ventasPorDia($desde, $hasta, $libro);
         $productos = $this->productosMasVendidos($desde, $hasta);
         $stockBajo = collect($datos['stock'])->where('alerta', true)->take(5)->values();
         $mayoresDeudores = collect($datos['cuentas_cobrar'])->take(5)->values();
@@ -72,24 +74,102 @@ class ReporteController extends Controller
     {
         [$desde, $hasta] = $this->resolverRango($request);
 
-        $ventasPedidos = $this->ventasPedidos($desde, $hasta);
-        $ventasOtros = $this->ventasOtros($desde, $hasta);
-        $gastos = $this->gastos($desde, $hasta);
+        $inicioAnio = substr($hasta, 0, 4).'-01-01';
+        $libro = (new FondosService)->cargar($request->boolean('ganancias_periodos') ? min($desde, $inicioAnio) : $desde, $hasta);
+        $respuesta = $this->datosResumen($desde, $hasta, $libro, $request->boolean('solo_resumen'));
+        if ($request->boolean('ganancias_periodos')) {
+            $periodos = ['dia' => $hasta, 'mes' => substr($hasta, 0, 7).'-01', 'anio' => $inicioAnio];
+            $ganancias = [];
+            foreach (['POLLO_GALLINA', 'HUEVOS', 'CONGELADO'] as $codigo) {
+                foreach ($periodos as $periodo => $inicio) {
+                    $ganancias[$codigo][$periodo] = $libro->totales($inicio, $hasta, $codigo)['ganancia'];
+                }
+            }
+            $respuesta = response()->json($respuesta->getData(true) + ['ganancias_periodos' => $ganancias]);
+        }
+        return $respuesta;
+    }
+
+    public function detalle(Request $request)
+    {
+        [$desde, $hasta] = $this->resolverRango($request);
+        $vista = (string) $request->query('vista');
+        abort_unless(in_array($vista, ['ventas', 'stock', 'cobrar', 'proveedores', 'delivery', 'gastos', 'auditoria'], true), 422);
+        if (in_array($vista, ['gastos', 'auditoria'], true)) {
+            $tamano = min(50, max(1, (int) $request->query('por_pagina', 15)));
+            $pagina = max(1, (int) $request->query('pagina', 1));
+            $total = 0;
+            $filas = $vista === 'gastos'
+                ? $this->gastos($desde, $hasta, $pagina, $tamano, $total)
+                : $this->auditoria($desde, $hasta, $pagina, $tamano, $total);
+
+            return response()->json([
+                'data' => $filas->values(), 'total' => $total,
+                'pagina' => $pagina, 'por_pagina' => $tamano,
+            ]);
+        }
+
+        $filas = match ($vista) {
+            'ventas' => $this->combinarVentas(
+                $this->ventasPedidos($desde, $hasta),
+                $this->ventasOtros($desde, $hasta)->concat($this->mostrador((new FondosService())->cargar($desde, $hasta), $desde, $hasta))
+            ),
+            'stock' => $this->stock(),
+            'cobrar' => $this->cuentasPorCobrar(),
+            'proveedores' => $this->proveedores($desde, $hasta),
+            'delivery' => $this->delivery($desde, $hasta),
+            'gastos' => $this->gastos($desde, $hasta),
+            'auditoria' => $this->auditoria($desde, $hasta),
+        };
+        $tamano = min(50, max(1, (int) $request->query('por_pagina', 15)));
+        $pagina = min(max(1, (int) $request->query('pagina', 1)), max(1, (int) ceil($filas->count() / $tamano)));
+
+        return response()->json([
+            'data' => $filas->forPage($pagina, $tamano)->values(),
+            'total' => $filas->count(), 'pagina' => $pagina, 'por_pagina' => $tamano,
+        ]);
+    }
+
+    private function datosResumen(string $desde, string $hasta, FondosService $libro, bool $soloResumen = false)
+    {
+        $ventasPedidos = $soloResumen ? collect() : $this->ventasPedidos($desde, $hasta);
+        $pedidosRegistrados = $soloResumen
+            ? DB::table('pedidos')->whereIn('estado_id', [2, 6])
+                ->whereBetween(DB::raw('DATE(COALESCE(fecha_hora_entrega,fecha_hora_creacion))'), [$desde, $hasta])->count()
+            : $ventasPedidos->count();
+        $ventasOtros = $soloResumen ? collect() : $this->ventasOtros($desde, $hasta);
+        $gastos = $soloResumen ? collect() : $this->gastos($desde, $hasta);
         $cuentas = $this->cuentasPorCobrar();
         $proveedores = $this->proveedores($desde, $hasta);
-        $delivery = $this->delivery($desde, $hasta);
+        $delivery = $soloResumen ? collect() : $this->delivery($desde, $hasta);
         $stock = $this->stock();
-        $auditoria = $this->auditoria($desde, $hasta);
-        $polloGallina = $this->resumenPolloGallina($desde, $hasta);
-
-        $totalPedidos = round((float) $ventasPedidos->sum('total'), 2);
-        $totalOtros = round((float) $ventasOtros->sum('total'), 2);
-        $costoOtros = round((float) $ventasOtros->sum('costo'), 2);
-        $totalGastos = round((float) $gastos->where('estado', 'ACTIVO')->sum('monto'), 2);
-        $gananciaBruta = round($polloGallina['ganancia'] + $totalOtros - $costoOtros, 2);
-        $dineroCobradoPedidos = $this->pagosPedidosEnPeriodo($desde, $hasta);
-        $dineroCobrado = round($dineroCobradoPedidos + $totalOtros + $polloGallina['ventas'], 2);
-        $ventasGeneradas = round($totalPedidos + $totalOtros + $polloGallina['ventas'], 2);
+        $auditoria = $soloResumen ? collect() : $this->auditoria($desde, $hasta);
+        $general = $libro->totales($desde, $hasta);
+        $pollo = $libro->totales($desde, $hasta, 'POLLO_GALLINA');
+        // La distribución separa el canal pedidos del mostrador para no contar ambos.
+        $totalPedidos = $general['pedidos'];
+        $polloGallina = ['ventas' => round($pollo['ventas'] - $pollo['pedidos'], 2), 'costos' => $pollo['costos']];
+        $totalOtros = round($general['ventas'] - $totalPedidos - $polloGallina['ventas'], 2);
+        $costoOtros = round($general['costos'] - $pollo['costos'], 2);
+        $totalGastos = $general['gastos'];
+        $gananciaBruta = $general['bruta'];
+        $dineroCobrado = $general['cobros'];
+        $dineroCobradoPedidos = round($dineroCobrado - $totalOtros - $polloGallina['ventas'], 2);
+        $ventasGeneradas = $general['ventas'];
+        $lineas = [];
+        foreach ([
+            'POLLO_GALLINA' => 'Pollo y gallina',
+            'HUEVOS' => 'Huevos',
+            'CONGELADO' => 'Congelados',
+            'CONGELADOS_HUEVOS' => 'Otros históricos',
+        ] as $codigo => $nombre) {
+            $t = $libro->totales($desde, $hasta, $codigo);
+            $lineas[] = [
+                'codigo' => $codigo, 'nombre' => $nombre,
+                'ventas' => $t['ventas'], 'costos' => $t['costos'],
+                'ganancia' => $t['bruta'], 'gastos' => $t['gastos'],
+            ];
+        }
 
         return response()->json([
             'fecha_desde' => $desde,
@@ -101,6 +181,7 @@ class ReporteController extends Controller
                 'ventas_pollo_gallina' => $polloGallina['ventas'],
                 'costos_pollo_gallina' => $polloGallina['costos'],
                 'costos_otros_productos' => $costoOtros,
+                'costos_registrados' => $general['costos'],
                 'ganancia_bruta' => $gananciaBruta,
                 'gastos' => $totalGastos,
                 'resultado_neto' => round($gananciaBruta - $totalGastos, 2),
@@ -112,12 +193,13 @@ class ReporteController extends Controller
                 'cuentas_por_cobrar' => round((float) $cuentas->sum('saldo'), 2),
                 'deuda_proveedores' => round((float) $proveedores->sum('pendiente'), 2),
                 'valor_stock' => round((float) $stock->sum('valor_stock'), 2),
-                'pedidos_registrados' => $ventasPedidos->count(),
+                'pedidos_registrados' => $pedidosRegistrados,
             ],
-            'ventas' => $this->combinarVentas($ventasPedidos, $ventasOtros),
-            'stock' => $stock->values(),
-            'cuentas_cobrar' => $cuentas->values(),
-            'proveedores' => $proveedores->values(),
+            'lineas_negocio' => $lineas,
+            'ventas' => $soloResumen ? [] : $this->combinarVentas($ventasPedidos, $ventasOtros->concat($this->mostrador($libro, $desde, $hasta))),
+            'stock' => $soloResumen ? [] : $stock->values(),
+            'cuentas_cobrar' => $soloResumen ? [] : $cuentas->values(),
+            'proveedores' => $soloResumen ? [] : $proveedores->values(),
             'delivery' => $delivery->values(),
             'gastos' => $gastos->values(),
             'auditoria' => $auditoria->values(),
@@ -134,9 +216,9 @@ class ReporteController extends Controller
         $titulos = [
             'resumen' => 'Resumen ejecutivo',
             'ventas' => 'Ventas y ganancias',
-            'stock' => 'Stock y lotes',
+            +'Stock y lotes',
             'cobrar' => 'Cuentas por cobrar',
-            'proveedores' => 'Compras a proveedores',
+            +'Compras a proveedores',
             'delivery' => 'Rendimiento delivery',
             'gastos' => 'Gastos del periodo',
             'auditoria' => 'Auditoria financiera',
@@ -157,6 +239,7 @@ class ReporteController extends Controller
     private function ventasPedidos(string $desde, string $hasta): Collection
     {
         $pagos = DB::table('pedido_pagos')
+            ->where('estado_pago', '<>', 'PENDIENTE')
             ->select('pedido_id')
             ->selectRaw('SUM(COALESCE(pago_parcial, 0)) as pagado')
             ->groupBy('pedido_id');
@@ -165,10 +248,11 @@ class ReporteController extends Controller
             ->leftJoin('clientes as c', 'c.cliente_id', '=', 'p.cliente_id')
             ->leftJoin('pedido_estados as pe', 'pe.estado_id', '=', 'p.estado_id')
             ->leftJoinSub($pagos, 'pp', fn ($join) => $join->on('pp.pedido_id', '=', 'p.pedido_id'))
-            ->whereBetween(DB::raw('DATE(p.fecha_hora_creacion)'), [$desde, $hasta])
+            ->whereIn('p.estado_id', [2, 6])
+            ->whereBetween(DB::raw('DATE(COALESCE(p.fecha_hora_entrega,p.fecha_hora_creacion))'), [$desde, $hasta])
             ->select([
                 'p.pedido_id',
-                'p.fecha_hora_creacion',
+                DB::raw('COALESCE(p.fecha_hora_entrega,p.fecha_hora_creacion) as fecha_hora_creacion'),
                 'p.tipo_pedido',
                 'p.mesa',
                 'pe.nombre as estado',
@@ -193,8 +277,8 @@ class ReporteController extends Controller
                     'cliente_producto' => $cliente !== '' ? $cliente : 'Cliente no registrado',
                     'detalle' => $item->mesa ? 'Mesa ' . $item->mesa : ($item->estado ?? 'Sin estado'),
                     'total' => $total,
-                    'costo' => 0,
-                    'ganancia' => 0,
+                    'costo' => null,
+                    'ganancia' => null,
                     'pagado' => $pagado,
                     'saldo' => round(max(0, $total - $pagado), 2),
                     'estado' => $item->estado ?? 'SIN ESTADO',
@@ -225,6 +309,7 @@ class ReporteController extends Controller
             ->leftJoinSub($costos, 'vc', fn ($join) => $join->on('vc.venta_op_diaria_id', '=', 'v.venta_op_diaria_id'))
             ->leftJoinSub($costoPromedioProducto, 'cp', fn ($join) => $join->on('cp.producto_id', '=', 'v.producto_id'))
             ->whereBetween(DB::raw('DATE(v.fecha_hora)'), [$desde, $hasta])
+            ->where('v.estado', 'ACTIVA')->whereNull('v.anulado_en')->whereNull('v.pedido_id')
             ->select([
                 'v.venta_op_diaria_id',
                 'v.fecha_hora',
@@ -274,11 +359,26 @@ class ReporteController extends Controller
             });
     }
 
-    private function pagosPedidosEnPeriodo(string $desde, string $hasta): float
+    private function mostrador(FondosService $libro, string $desde, string $hasta): Collection
     {
-        return round((float) DB::table('pedido_pagos')
-            ->whereBetween(DB::raw('DATE(fecha_hora)'), [$desde, $hasta])
-            ->sum('pago_parcial'), 2);
+        $filas = collect();
+        foreach ($libro->fechas() as $fecha) {
+            if ($fecha < $desde || $fecha > $hasta) {
+                continue;
+            }
+            $p = $libro->totales($fecha, $fecha, 'POLLO_GALLINA');
+            $monto = round($p['ventas'] - $p['pedidos'], 2);
+            if ($monto > 0) {
+                $filas->push([
+                    'id' => (int) str_replace('-', '', $fecha), 'fecha' => $fecha.' 23:59:59',
+                    'origen' => 'MOSTRADOR', 'tipo' => 'POLLO_GALLINA', 'cliente_producto' => 'Pollo + Gallina',
+                    'detalle' => 'Mostrador del día', 'total' => $monto, 'costo' => $p['costos'],
+                    'ganancia' => round($monto - $p['costos'], 2), 'pagado' => $monto, 'saldo' => 0,
+                    'estado' => 'REGISTRADA', 'usuario' => 'Caja general',
+                ]);
+            }
+        }
+        return $filas;
     }
 
     private function combinarVentas(Collection $pedidos, Collection $otros): Collection
@@ -286,7 +386,6 @@ class ReporteController extends Controller
         return $pedidos
             ->concat($otros)
             ->sortByDesc('fecha')
-            ->take(300)
             ->values();
     }
 
@@ -303,7 +402,7 @@ class ReporteController extends Controller
                     d.cantidad * CASE
                         WHEN p.grupo_venta = 'HUEVOS'
                             AND COALESCE(d.cantidad_presentacion * d.factor_conversion, 0) > 0
-                        THEN COALESCE(d.costo_total_compra, 0) / (d.cantidad_presentacion * d.factor_conversion)
+                        THEN COALESCE(d.costo_total_compra / (d.cantidad_presentacion * d.factor_conversion), d.costo_kilo, 0)
                         ELSE COALESCE(d.costo_kilo, 0)
                     END
                 ) as valor_stock
@@ -316,7 +415,7 @@ class ReporteController extends Controller
                 'producto_id' => (int) $item->producto_id,
                 'producto' => $item->nombre,
                 'grupo' => $item->grupo_venta,
-                'stock' => round((float) $item->stock, 2),
+                +round((float) $item->stock, 2),
                 'unidad' => $item->grupo_venta === 'HUEVOS' ? 'huevos' : 'kg',
                 'lotes_abiertos' => (int) $item->lotes_abiertos,
                 'valor_stock' => round((float) $item->valor_stock, 2),
@@ -327,6 +426,7 @@ class ReporteController extends Controller
     private function cuentasPorCobrar(): Collection
     {
         $pagos = DB::table('pedido_pagos')
+            ->where('estado_pago', '<>', 'PENDIENTE')
             ->select('pedido_id')
             ->selectRaw('SUM(COALESCE(pago_parcial, 0)) as pagado')
             ->groupBy('pedido_id');
@@ -334,7 +434,7 @@ class ReporteController extends Controller
         return DB::table('pedidos as p')
             ->leftJoin('clientes as c', 'c.cliente_id', '=', 'p.cliente_id')
             ->leftJoinSub($pagos, 'pp', fn ($join) => $join->on('pp.pedido_id', '=', 'p.pedido_id'))
-            ->whereNotIn('p.estado_id', [3, 5])
+            ->whereIn('p.estado_id', [2, 6])
             ->select(['c.cliente_id', 'c.nombres', 'c.apellidos', 'c.nombre_empresa', 'c.celular'])
             ->selectRaw('COUNT(p.pedido_id) as pedidos')
             ->selectRaw("SUM(CASE WHEN p.estado_id IN (3, 5) THEN 0 ELSE COALESCE(p.total_entregado, p.total) END) as total")
@@ -359,13 +459,19 @@ class ReporteController extends Controller
 
     private function proveedores(string $desde, string $hasta): Collection
     {
+        $pagos = DB::table('pagos_proveedor_detalles')
+            ->select('entrega_id')
+            ->selectRaw('SUM(COALESCE(monto_entrega, 0)) as pagado')
+            ->groupBy('entrega_id');
+
         return DB::table('entregas_proveedor as e')
             ->join('proveedores as p', 'p.proveedor_id', '=', 'e.proveedor_id')
+            ->leftJoinSub($pagos, 'pp', fn ($join) => $join->on('pp.entrega_id', '=', 'e.entrega_id'))
             ->whereBetween(DB::raw('DATE(e.fecha_hora)'), [$desde, $hasta])
             ->select(['p.proveedor_id', 'p.nombres', 'p.apellidos', 'p.nombre_empresa', 'p.telefono'])
             ->selectRaw('COUNT(e.entrega_id) as entregas')
             ->selectRaw('SUM(e.costo_total) as compras')
-            ->selectRaw("SUM(CASE WHEN UPPER(e.estado_pago) = 'PAGADO' THEN 0 ELSE e.costo_total END) as pendiente")
+            ->selectRaw("SUM(CASE WHEN UPPER(e.estado_pago) = 'PAGADO' THEN 0 ELSE GREATEST(e.costo_total - COALESCE(pp.pagado, 0), 0) END) as pendiente")
             ->selectRaw('MAX(e.fecha_hora) as ultima_entrega')
             ->groupBy('p.proveedor_id', 'p.nombres', 'p.apellidos', 'p.nombre_empresa', 'p.telefono')
             ->orderByDesc('compras')
@@ -410,17 +516,23 @@ class ReporteController extends Controller
             ]);
     }
 
-    private function gastos(string $desde, string $hasta): Collection
+    private function gastos(string $desde, string $hasta, ?int &$pagina = null, int $tamano = 15, ?int &$total = null): Collection
     {
-        return DB::table('gastos as g')
+        $consulta = DB::table('gastos as g')
             ->leftJoin('gasto_categorias as c', 'c.categoria_id', '=', 'g.categoria_id')
             ->leftJoin('usuarios as u', 'u.usuario_id', '=', 'g.usuario_id')
             ->whereBetween('g.fecha', [$desde, $hasta])
             ->select(['g.gasto_id', 'g.fecha', 'g.fondo', 'g.descripcion', 'g.monto', 'g.estado', 'g.nota', 'c.nombre as categoria', 'u.nombres', 'u.apellidos'])
             ->orderByDesc('g.fecha')
-            ->orderByDesc('g.gasto_id')
-            ->limit(300)
-            ->get()
+            ->orderByDesc('g.gasto_id');
+
+        if ($pagina !== null) {
+            $total = (clone $consulta)->count();
+            $pagina = min(max(1, $pagina), max(1, (int) ceil($total / $tamano)));
+            $consulta->forPage($pagina, $tamano);
+        }
+
+        return $consulta->get()
             ->map(fn ($item) => [
                 'gasto_id' => (int) $item->gasto_id,
                 'fecha' => $item->fecha,
@@ -434,15 +546,22 @@ class ReporteController extends Controller
             ]);
     }
 
-    private function auditoria(string $desde, string $hasta): Collection
+    private function auditoria(string $desde, string $hasta, ?int &$pagina = null, int $tamano = 15, ?int &$total = null): Collection
     {
-        return DB::table('gasto_auditoria as a')
+        $consulta = DB::table('gasto_auditoria as a')
             ->leftJoin('usuarios as u', 'u.usuario_id', '=', 'a.usuario_id')
             ->whereBetween(DB::raw('DATE(a.creado_en)'), [$desde, $hasta])
             ->select(['a.auditoria_id', 'a.accion', 'a.entidad', 'a.entidad_id', 'a.fondo', 'a.descripcion', 'a.creado_en', 'u.nombres', 'u.apellidos'])
             ->orderByDesc('a.creado_en')
-            ->limit(300)
-            ->get()
+            ->orderByDesc('a.auditoria_id');
+
+        if ($pagina !== null) {
+            $total = (clone $consulta)->count();
+            $pagina = min(max(1, $pagina), max(1, (int) ceil($total / $tamano)));
+            $consulta->forPage($pagina, $tamano);
+        }
+
+        return $consulta->get()
             ->map(fn ($item) => [
                 'auditoria_id' => (int) $item->auditoria_id,
                 'fecha' => $item->creado_en,
@@ -455,56 +574,19 @@ class ReporteController extends Controller
             ]);
     }
 
-    private function resumenPolloGallina(string $desde, string $hasta): array
+    private function ventasPorDia(string $desde, string $hasta, FondosService $libro): Collection
     {
-        $ventas = (float) DB::table('ventas_pollo_gallina_diarias')
-            ->whereBetween('fecha', [$desde, $hasta])
-            ->selectRaw('COALESCE(SUM(venta_pollo + venta_gallina), 0) as total')
-            ->value('total');
-
-        $costos = (float) DB::table('entregas_proveedor')
-            ->whereBetween(DB::raw('DATE(fecha_hora)'), [$desde, $hasta])
-            ->where(fn ($query) => $query->whereRaw('UPPER(tipo) LIKE ?', ['%POLLO%'])->orWhereRaw('UPPER(tipo) LIKE ?', ['%GALLINA%']))
-            ->sum('costo_total');
-
-        return [
-            'ventas' => round($ventas, 2),
-            'costos' => round($costos, 2),
-            'ganancia' => round($ventas - $costos, 2),
-        ];
-    }
-
-    private function ventasPorDia(string $desde, string $hasta): Collection
-    {
-        $pedidos = DB::table('pedidos')
-            ->whereBetween(DB::raw('DATE(fecha_hora_creacion)'), [$desde, $hasta])
-            ->selectRaw('DATE(fecha_hora_creacion) as fecha, SUM(total) as total')
-            ->groupBy(DB::raw('DATE(fecha_hora_creacion)'))
-            ->pluck('total', 'fecha');
-
-        $otros = DB::table('otros_productos_ventas_diarias')
-            ->whereBetween(DB::raw('DATE(fecha_hora)'), [$desde, $hasta])
-            ->selectRaw('DATE(fecha_hora) as fecha, SUM(total) as total')
-            ->groupBy(DB::raw('DATE(fecha_hora)'))
-            ->pluck('total', 'fecha');
-
-        $pollo = DB::table('ventas_pollo_gallina_diarias')
-            ->whereBetween('fecha', [$desde, $hasta])
-            ->selectRaw('fecha, SUM(venta_pollo + venta_gallina) as total')
-            ->groupBy('fecha')
-            ->pluck('total', 'fecha');
-
         $inicio = Carbon::parse($desde);
         $fin = Carbon::parse($hasta);
         $dias = min($inicio->diffInDays($fin) + 1, 31);
 
-        return collect(range(0, $dias - 1))->map(function ($indice) use ($inicio, $pedidos, $otros, $pollo) {
+        return collect(range(0, $dias - 1))->map(function ($indice) use ($inicio, $libro) {
             $fecha = $inicio->copy()->addDays($indice)->toDateString();
 
             return [
                 'fecha' => $fecha,
                 'etiqueta' => Carbon::parse($fecha)->format('d/m'),
-                'total' => round((float) ($pedidos[$fecha] ?? 0) + (float) ($otros[$fecha] ?? 0) + (float) ($pollo[$fecha] ?? 0), 2),
+                'total' => $libro->totales($fecha, $fecha)['ventas'],
             ];
         });
     }
@@ -514,6 +596,7 @@ class ReporteController extends Controller
         return DB::table('otros_productos_ventas_diarias as v')
             ->join('productos as p', 'p.producto_id', '=', 'v.producto_id')
             ->whereBetween(DB::raw('DATE(v.fecha_hora)'), [$desde, $hasta])
+            ->where('v.estado', 'ACTIVA')->whereNull('v.anulado_en')
             ->select(['p.nombre', 'p.grupo_venta'])
             ->selectRaw('SUM(v.cantidad) as cantidad')
             ->selectRaw('SUM(v.total) as total')

@@ -9,6 +9,15 @@
 /storage/*.key
 /vendor
 .env
+.env.testing
+.env.testing.*
+!.env.testing.example
+*.pfbak
+*.p12
+*.pfx
+*.sql.gz
+*.sql
+!/database/schema/mysql-schema.sql
 .env.backup
 .env.production
 .phpunit.result.cache

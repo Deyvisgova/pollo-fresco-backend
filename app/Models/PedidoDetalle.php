@@ -17,6 +17,7 @@ class PedidoDetalle extends Model
     protected $fillable = [
         'pedido_id',
         'producto_id',
+        'tipo_item',
         'clasificacion_huevo_id',
         'cantidad',
         'cantidad_entregada',

@@ -7,7 +7,6 @@ use App\Models\Pedido;
 use App\Services\Facturacion\CorrelativoComprobanteService;
 use App\Services\Facturacion\FacturacionElectronicaService;
 use App\Services\VentasDiariasService;
-use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
@@ -215,7 +214,6 @@ class VentaController extends Controller
     public function index(Request $request)
     {
         $this->autorizarFacturacion($request);
-        $this->asegurarTablasVenta();
 
         $buscar = trim((string) $request->query('buscar', ''));
         $fechaDesde = trim((string) $request->query('fecha_desde', ''));
@@ -242,18 +240,48 @@ class VentaController extends Controller
             $query->whereDate('fecha_emision', '<=', $fechaHasta);
         }
 
-        $ventas = $query
-            ->orderByDesc('comprobante_venta_id')
-            ->limit(200)
-            ->get();
+        $tipo = trim((string) $request->query('tipo_comprobante', ''));
+        if ($tipo !== '') {
+            $query->where('tipo_comprobante', $tipo);
+        }
 
-        return response()->json($ventas);
+        if ($request->filled('pagina')) {
+            $pagina = max(1, (int) $request->query('pagina'));
+            $tamano = min(50, max(1, (int) $request->query('por_pagina', 15)));
+            $estados = [
+                'PENDIENTE' => ['NO_ENVIADO', 'PENDIENTE', 'EN_PROCESO'],
+                'ACEPTADO' => ['ACEPTADO'],
+                'OBSERVADO' => ['ACEPTADO_CON_OBSERVACIONES'],
+                'RECHAZADO' => ['RECHAZADO', 'ERROR_ENVIO', 'ANULADO'],
+                'NO_APLICA' => ['NO_APLICA'],
+            ];
+            $conteos = array_fill_keys(array_keys($estados), 0);
+            $grupos = (clone $query)->selectRaw("UPPER(COALESCE(NULLIF(estado_sunat, ''), 'NO_ENVIADO')) as estado, COUNT(*) as cantidad")
+                ->groupBy('estado')->get();
+            foreach ($grupos as $grupo) {
+                foreach ($estados as $nombre => $valores) {
+                    if (in_array($grupo->estado, $valores, true)) {
+                        $conteos[$nombre] += (int) $grupo->cantidad;
+                    }
+                }
+            }
+            $estado = (string) $request->query('estado_grupo', '');
+            if (isset($estados[$estado])) {
+                $query->whereIn(DB::raw("UPPER(COALESCE(NULLIF(estado_sunat, ''), 'NO_ENVIADO'))"), $estados[$estado]);
+            }
+            $total = (clone $query)->count();
+            $pagina = min($pagina, max(1, (int) ceil($total / $tamano)));
+            $ventas = $query->orderByDesc('comprobante_venta_id')->forPage($pagina, $tamano)->get();
+
+            return response()->json(['data' => $ventas, 'total' => $total, 'pagina' => $pagina, 'por_pagina' => $tamano, 'conteos' => $conteos]);
+        }
+
+        return response()->json($query->orderByDesc('comprobante_venta_id')->limit(200)->get());
     }
 
     public function store(Request $request)
     {
         $this->autorizarFacturacion($request);
-        $this->asegurarTablasVenta();
 
         // Un navegador abierto de noche puede calcular mañana usando UTC.
         // Si ocurre, se corrige al día vigente en Perú antes de validar/guardar.
@@ -405,7 +433,7 @@ class VentaController extends Controller
         }
 
         $totalCalculado = round((float) $detalles->sum('total_linea'), 2);
-        if ($pedidoId !== null && abs($totalCalculado - $this->totalCobroPedido($pedido)) > 0.009) {
+        if ($pedidoId !== null && abs($totalCalculado - $this->totalFacturablePedido($pedido)) > 0.009) {
             return response()->json([
                 'message' => 'El total del comprobante debe coincidir con el total realmente entregado.',
             ], 422);
@@ -535,7 +563,6 @@ class VentaController extends Controller
     public function prepararDesdePedido(Request $request, Pedido $pedido)
     {
         $this->autorizarFacturacion($request);
-        $this->asegurarTablasVenta();
 
         $pedido->load(['cliente', 'detalles', 'pagos']);
         $comprobante = DB::table('ventas')->where('pedido_id', $pedido->pedido_id)->first();
@@ -545,8 +572,8 @@ class VentaController extends Controller
             'Cierra el pedido de Mesa antes de emitir el comprobante.'
         );
         $saldo = $this->saldoPedido($pedido);
-        $totalCobro = $this->totalCobroPedido($pedido);
         $detalles = $pedido->detalles
+            ->filter(fn ($detalle) => ($detalle->tipo_item ?? 'PROPIO') !== 'ENCARGO')
             ->map(function ($detalle) use ($pedido) {
                 if ((int) $pedido->estado_id === 6) {
                     $cantidad = round((float) ($detalle->cantidad_entregada ?? 0), 4);
@@ -563,11 +590,19 @@ class VentaController extends Controller
             ->filter(fn ($detalle) => (float) $detalle->cantidad > 0)
             ->values();
 
+        abort_if(
+            $detalles->isEmpty(),
+            422,
+            'Este pedido solo contiene encargos externos y no tiene productos propios para facturar.'
+        );
+
+        $totalFacturable = $this->totalFacturablePedido($pedido);
+
         return response()->json([
             'pedido_id' => $pedido->pedido_id,
             'tipo_pedido' => $pedido->tipo_pedido,
             'mesa' => $pedido->mesa,
-            'total' => $totalCobro,
+            'total' => $totalFacturable,
             'total_pedido' => round((float) $pedido->total, 2),
             'saldo_pendiente' => $saldo,
             'pagado_completo' => $saldo <= 0,
@@ -580,7 +615,6 @@ class VentaController extends Controller
     public function pdf(Request $request, int $ventaId)
     {
         $this->autorizarFacturacion($request);
-        $this->asegurarTablasVenta();
 
         $formato = (string) $request->query('formato', 'a4');
         if (!in_array($formato, ['a4', 'ticket-80', 'ticket-57'], true)) {
@@ -635,7 +669,6 @@ class VentaController extends Controller
     public function xml(int $ventaId)
     {
         $this->autorizarFacturacion(request());
-        $this->asegurarTablasVenta();
 
         [$venta, $detalles] = $this->obtenerVentaConDetalles($ventaId);
         if (!$venta) {
@@ -904,94 +937,6 @@ class VentaController extends Controller
         return $pdf;
     }
 
-    private function asegurarTablasVenta(): void
-    {
-        if (!Schema::hasTable('ventas')) {
-            Schema::create('ventas', function (Blueprint $table) {
-                $table->bigIncrements('comprobante_venta_id');
-                $table->unsignedInteger('usuario_id');
-                $table->unsignedBigInteger('pedido_id')->nullable()->unique('ventas_pedido_unique');
-                $table->string('tipo_comprobante', 20);
-                $table->string('serie', 10);
-                $table->string('numero', 20);
-                $table->date('fecha_emision');
-                $table->string('moneda', 10)->default('PEN');
-                $table->string('forma_pago', 40)->default('Contado');
-                $table->string('metodo_pago', 30)->default('efectivo');
-                $table->string('referencia_pago', 80)->nullable();
-                $table->string('cliente_tipo_documento', 10)->nullable();
-                $table->string('cliente_documento', 20)->nullable();
-                $table->string('cliente_nombre', 150)->nullable();
-                $table->string('cliente_direccion', 255)->nullable();
-                $table->decimal('subtotal', 12, 2)->default(0);
-                $table->decimal('total', 12, 2)->default(0);
-                $table->decimal('monto_recibido', 12, 2)->nullable();
-                $table->decimal('vuelto', 12, 2)->default(0);
-                $table->string('referencia_serie', 10)->nullable();
-                $table->string('referencia_numero', 20)->nullable();
-                $table->string('referencia_motivo', 255)->nullable();
-                $table->timestamp('creado_en')->useCurrent();
-
-                $table->index(['serie', 'numero']);
-                $table->index('fecha_emision');
-            });
-        } else {
-            $this->asegurarColumnasTablaVentas();
-        }
-
-        if (!Schema::hasTable('venta_detalle')) {
-            Schema::create('venta_detalle', function (Blueprint $table) {
-                $table->bigIncrements('comprobante_venta_detalle_id');
-                $table->unsignedBigInteger('comprobante_venta_id');
-                $table->string('descripcion', 120);
-                $table->string('unidad', 10)->default('UND');
-                $table->decimal('cantidad', 12, 2);
-                $table->decimal('precio_unitario', 12, 2);
-                $table->decimal('total_linea', 12, 2);
-
-                $table->foreign('comprobante_venta_id', 'fk_cvdet_comprobante')
-                    ->references('comprobante_venta_id')
-                    ->on('ventas')
-                    ->cascadeOnDelete();
-            });
-        } else {
-            $this->asegurarColumnasTablaVentaDetalle();
-        }
-    }
-
-    private function asegurarColumnasTablaVentas(): void
-    {
-        $columnas = [
-            'pedido_id' => fn (Blueprint $table) => $table->unsignedBigInteger('pedido_id')->nullable()->after('usuario_id'),
-            'metodo_pago' => fn (Blueprint $table) => $table->string('metodo_pago', 30)->default('efectivo')->after('forma_pago'),
-            'referencia_pago' => fn (Blueprint $table) => $table->string('referencia_pago', 80)->nullable()->after('metodo_pago'),
-            'cliente_tipo_documento' => fn (Blueprint $table) => $table->string('cliente_tipo_documento', 10)->nullable()->after('metodo_pago'),
-            'cliente_documento' => fn (Blueprint $table) => $table->string('cliente_documento', 20)->nullable()->after('cliente_tipo_documento'),
-            'cliente_nombre' => fn (Blueprint $table) => $table->string('cliente_nombre', 150)->nullable()->after('cliente_documento'),
-            'cliente_direccion' => fn (Blueprint $table) => $table->string('cliente_direccion', 255)->nullable()->after('cliente_nombre'),
-            'monto_recibido' => fn (Blueprint $table) => $table->decimal('monto_recibido', 12, 2)->nullable()->after('total'),
-            'vuelto' => fn (Blueprint $table) => $table->decimal('vuelto', 12, 2)->default(0)->after('monto_recibido'),
-            'referencia_serie' => fn (Blueprint $table) => $table->string('referencia_serie', 10)->nullable()->after('vuelto'),
-            'referencia_numero' => fn (Blueprint $table) => $table->string('referencia_numero', 20)->nullable()->after('referencia_serie'),
-            'referencia_motivo' => fn (Blueprint $table) => $table->string('referencia_motivo', 255)->nullable()->after('referencia_numero'),
-            'creado_en' => fn (Blueprint $table) => $table->timestamp('creado_en')->useCurrent()->after('referencia_motivo'),
-        ];
-
-        foreach ($columnas as $columna => $callback) {
-            if (!Schema::hasColumn('ventas', $columna)) {
-                Schema::table('ventas', $callback);
-            }
-        }
-
-        if (Schema::hasColumn('ventas', 'pedido_id')) {
-            try {
-                Schema::table('ventas', fn (Blueprint $table) => $table->unique('pedido_id', 'ventas_pedido_unique'));
-            } catch (\Throwable) {
-                // El indice ya existe.
-            }
-        }
-    }
-
     private function saldoPedido(Pedido $pedido): float
     {
         $pagado = $pedido->pagos
@@ -1014,21 +959,21 @@ class VentaController extends Controller
         return max(0, round((float) $pedido->total, 2));
     }
 
-    private function asegurarColumnasTablaVentaDetalle(): void
+    private function totalFacturablePedido(Pedido $pedido): float
     {
-        $columnas = [
-            'descripcion' => fn (Blueprint $table) => $table->string('descripcion', 120)->default('')->after('comprobante_venta_id'),
-            'unidad' => fn (Blueprint $table) => $table->string('unidad', 10)->default('UND')->after('descripcion'),
-            'cantidad' => fn (Blueprint $table) => $table->decimal('cantidad', 12, 2)->default(0)->after('unidad'),
-            'precio_unitario' => fn (Blueprint $table) => $table->decimal('precio_unitario', 12, 2)->default(0)->after('cantidad'),
-            'total_linea' => fn (Blueprint $table) => $table->decimal('total_linea', 12, 2)->default(0)->after('precio_unitario'),
-        ];
-
-        foreach ($columnas as $columna => $callback) {
-            if (!Schema::hasColumn('venta_detalle', $columna)) {
-                Schema::table('venta_detalle', $callback);
-            }
+        if (in_array((int) $pedido->estado_id, [3, 5], true)) {
+            return 0;
         }
+
+        return max(0, round($pedido->detalles
+            ->filter(fn ($detalle) => ($detalle->tipo_item ?? 'PROPIO') !== 'ENCARGO')
+            ->sum(function ($detalle) use ($pedido) {
+                $cantidad = (int) $pedido->estado_id === 6
+                    ? (float) ($detalle->cantidad_entregada ?? 0)
+                    : (float) $detalle->cantidad;
+
+                return $cantidad * (float) $detalle->precio_unitario;
+            }), 2));
     }
 
     private function precioActualHuevo(int $productoId, int $clasificacionHuevoId, string $presentacion = 'UNIDAD'): ?float
@@ -1049,6 +994,7 @@ class VentaController extends Controller
         return match (strtoupper($presentacion)) {
             'MEDIO_CASILLERO' => 15,
             'CASILLERO' => 30,
+            'CUARTO_JAVA' => 90,
             'MEDIA_JAVA' => 180,
             'JAVA' => 360,
             default => 1,

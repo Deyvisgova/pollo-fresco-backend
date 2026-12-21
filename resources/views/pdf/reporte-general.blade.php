@@ -59,11 +59,20 @@
                 <td><span>Deuda proveedores</span><strong>S/ {{ number_format($r['deuda_proveedores'], 2) }}</strong></td>
                 <td><span>Valor stock</span><strong>S/ {{ number_format($r['valor_stock'], 2) }}</strong></td>
             </tr>
-            <tr>
-                <td><span>Venta pollo + gallina</span><strong>S/ {{ number_format($r['ventas_pollo_gallina'], 2) }}</strong></td>
-                <td><span>Venta otros productos</span><strong>S/ {{ number_format($r['ventas_otros_productos'], 2) }}</strong></td>
-            </tr>
+
         </table>
+        <h2>Resultado por línea de negocio</h2>
+        <table class="datos">
+            <thead><tr><th>Línea</th><th>Ventas</th><th>Costos registrados</th><th>Ganancia bruta</th></tr></thead>
+            <tbody>
+                @foreach(($datos['lineas_negocio'] ?? []) as $linea)
+                    @if($linea['ventas'] || $linea['costos'] || $linea['gastos'])
+                    <tr><td>{{ $linea['nombre'] }}</td><td>S/ {{ number_format($linea['ventas'], 2) }}</td><td>S/ {{ number_format($linea['costos'], 2) }}</td><td>S/ {{ number_format($linea['ganancia'], 2) }}</td></tr>
+                    @endif
+                @endforeach
+            </tbody>
+        </table>
+        <p>En pollo y gallina se consideran los costos de las entregas de proveedores del periodo. El resultado depende de los costos registrados.</p>
     @else
         @php
             $config = [
@@ -72,11 +81,12 @@
                 'cobrar' => ['cuentas_cobrar', ['cliente'=>'Cliente','celular'=>'Contacto','pedidos'=>'Pedidos','total'=>'Total','pagado'=>'Pagado','saldo'=>'Saldo','deuda_desde'=>'Deuda desde']],
                 'proveedores' => ['proveedores', ['proveedor'=>'Proveedor','telefono'=>'Telefono','entregas'=>'Entregas','compras'=>'Compras','pendiente'=>'Pendiente','ultima_entrega'=>'Ultima entrega']],
                 'delivery' => ['delivery', ['delivery'=>'Deliverista','asignados'=>'Asignados','entregados'=>'Entregados','no_entregados'=>'No entregados','efectividad'=>'Efectividad %','minutos_promedio'=>'Tiempo promedio','total_entregado'=>'Total entregado']],
-                'gastos' => ['gastos', ['fecha'=>'Fecha','fondo'=>'Fondo','categoria'=>'Categoria','descripcion'=>'Descripcion','usuario'=>'Responsable','estado'=>'Estado','monto'=>'Monto']],
-                'auditoria' => ['auditoria', ['fecha'=>'Fecha','usuario'=>'Usuario','accion'=>'Accion','entidad'=>'Entidad','fondo'=>'Fondo','descripcion'=>'Descripcion']],
+                'gastos' => ['gastos', ['fecha'=>'Fecha','fondo'=>'Actividad','categoria'=>'Categoria','descripcion'=>'Descripcion','usuario'=>'Responsable','estado'=>'Estado','monto'=>'Monto']],
+                'auditoria' => ['auditoria', ['fecha'=>'Fecha','usuario'=>'Usuario','accion'=>'Accion','entidad'=>'Entidad','fondo'=>'Actividad','descripcion'=>'Descripcion']],
             ];
             [$llave, $columnas] = $config[$vista];
             $filas = $datos[$llave] ?? [];
+            $actividades = ['POLLO_GALLINA' => 'Pollo + Gallina', 'HUEVOS' => 'Huevos', 'CONGELADO' => 'Congelados', 'CONGELADOS_HUEVOS' => 'Congelados + Huevos', 'GENERAL' => 'General'];
             $camposDinero = ['total','costo','ganancia','saldo','valor_stock','pagado','compras','pendiente','total_entregado','monto'];
         @endphp
         <table class="datos">
@@ -86,7 +96,9 @@
                 <tr>
                 @foreach($columnas as $campo => $etiqueta)
                     <td class="{{ in_array($campo, $camposDinero, true) ? 'dinero' : '' }}">
-                        @if(in_array($campo, $camposDinero, true)) S/ {{ number_format((float)($fila[$campo] ?? 0), 2) }}
+                        @if(in_array($campo, $camposDinero, true) && array_key_exists($campo, $fila) && $fila[$campo] === null) Sin detalle
+                        @elseif(in_array($campo, $camposDinero, true)) S/ {{ number_format((float)($fila[$campo] ?? 0), 2) }}
+                        @elseif($campo === 'fondo') {{ $actividades[$fila[$campo] ?? ''] ?? ($fila[$campo] ?? 'General') }}
                         @else {{ $fila[$campo] ?? '-' }}
                         @endif
                     </td>

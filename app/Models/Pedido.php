@@ -30,6 +30,7 @@ class Pedido extends Model
         'total',
         'total_entregado',
         'tipo_pedido',
+        'tipo_operacion',
         'mesa',
     ];
 

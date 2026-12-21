@@ -33,6 +33,7 @@ class OtrosProductosController extends Controller
         'UNIDAD' => 1,
         'MEDIO_CASILLERO' => 15,
         'CASILLERO' => 30,
+        'CUARTO_JAVA' => 90,
         'MEDIA_JAVA' => 180,
         'JAVA' => 360,
     ];
